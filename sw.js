@@ -1,39 +1,145 @@
-/* IGERS POWERCORE service worker.
- * Keep this file intentionally network-light: no stale application cache is kept.
- * Bump REVISION whenever shipping an application update.
- */
-const REVISION = 'igers-2026-10-15-atmosphere-rf-v1';
-self.addEventListener('install', event => {
-  event.waitUntil(self.skipWaiting());
+/* TERRAVEX APEX service worker. Core UI and Thunderstorm digital-twin artwork are required for a complete offline panel. */
+const CACHE_NAME = 'terravex-apex-shell-v58';
+const SCOPE_URL = self.registration.scope;
+const REQUIRED_SHELL = [
+  "./index.html",
+  "./styles.css",
+  "./app.js",
+  "./external-library-loader.js",
+  "./external-library-loader.css",
+  "./earth-systems-upgrade.css",
+  "./earth-systems-upgrade.js",
+  "./bangladesh-observatory.css",
+  "./bangladesh-observatory.js",
+  "./geolocation-live.css",
+  "./geolocation-live.js",
+  "./lightning-nowcast-lab.css",
+  "./lightning-nowcast-lab.js",
+  "./thunderstorm-energy-lab.html",
+  "./thunderstorm-energy-lab.css",
+  "./thunderstorm-energy-lab.js",
+  "./reference-demonstrator.webp",
+  "./magnetic-coils.webp",
+  "./device-cutaway.webp",
+  "./thunderstorm-hero.webp",
+  "./advanced-workbench.css",
+  "./advanced-workbench.js",
+  "./engineering-depth-system.css",
+  "./architecture-form-studio.css",
+  "./engineering-depth-system.js",
+  "./architecture-form-studio.js",
+  "./hazard-intelligence.css",
+  "./hazard-intelligence.js",
+  "./satellite-pass-tracker.css",
+  "./satellite-pass-tracker.js",
+  "./bangladesh-satellite-intel.js",
+  "./secure-satellite-vpn.css",
+  "./secure-satellite-vpn.js",
+  "./vpn-control.css",
+  "./vpn-control.js",
+  "./connectivity-lab.css",
+  "./connectivity-lab.js",
+  "./rf-interference-intelligence.css",
+  "./rf-interference-intelligence.js",
+  "./space-environment.css",
+  "./space-environment.js",
+  "./space-comms-relay.css",
+  "./space-comms-relay.js",
+  "./earth-traffic-monitor.css",
+  "./earth-traffic-monitor.js",
+  "./btcl-signal-hub.css",
+  "./btcl-signal-hub.js",
+  "./mobile-network-monitor.css",
+  "./mobile-network-monitor.js",
+  "./atmospheric-watch.css",
+  "./atmospheric-watch.js",
+  "./manifest.webmanifest",
+  "./pwa-install.js",
+  "./password-lock.js",
+  "./password-lock.css",
+  "./icon.svg",
+  "./icon-192.png",
+  "./icon-512.png"
+];
+const OPTIONAL_ASSETS = [
+  "./sw.js"
+];
+
+async function cacheRequiredAsset(cache, relativePath) {
+  const url = new URL(relativePath, SCOPE_URL);
+  const response = await fetch(new Request(url.href, { cache: 'reload' }));
+  if (!response.ok) throw new Error('Required app asset unavailable (' + response.status + '): ' + relativePath);
+  await cache.put(url.href, response.clone());
+}
+
+async function cacheOptionalAsset(cache, relativePath) {
+  try {
+    const url = new URL(relativePath, SCOPE_URL);
+    const response = await fetch(new Request(url.href, { cache: 'reload' }));
+    if (response.ok) await cache.put(url.href, response.clone());
+  } catch (_) { /* Optional graphics must not prevent app installation. */ }
+}
+
+self.addEventListener('message', event => {
+  if (event.data && event.data.type === 'TVX_SKIP_WAITING') self.skipWaiting();
 });
-self.addEventListener('activate', event => {
+
+self.addEventListener('install', event => {
   event.waitUntil((async () => {
-    await self.clients.claim();
-    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    for (const client of windows) {
-      client.postMessage({ type: 'IGERS_SERVICE_WORKER_ACTIVE', revision: REVISION });
-    }
+    const cache = await caches.open(CACHE_NAME);
+    await Promise.all(REQUIRED_SHELL.map(path => cacheRequiredAsset(cache, path)));
+    await Promise.all(OPTIONAL_ASSETS.map(path => cacheOptionalAsset(cache, path)));
+    // Cache the root URL separately because browsers may navigate to it without index.html.
+    await cacheOptionalAsset(cache, './');
+    await self.skipWaiting();
   })());
 });
-self.addEventListener('message', event => {
-  if (event.data && event.data.type === 'IGERS_SKIP_WAITING') {
-    event.waitUntil(self.skipWaiting());
-  }
-});
-self.addEventListener('notificationclick', event => {
-  event.notification.close();
-  const target = event.notification.data && event.notification.data.url
-    ? new URL(event.notification.data.url, self.registration.scope).href
-    : new URL('./#emergencyCenter', self.registration.scope).href;
+
+self.addEventListener('activate', event => {
   event.waitUntil((async () => {
-    const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    for (const client of clients) {
-      if (!('focus' in client)) continue;
-      if (event.notification.data && event.notification.data.url && 'navigate' in client) {
-        try { await client.navigate(target); } catch (_) {}
+    const keys = await caches.keys();
+    await Promise.all(keys.filter(key => key.startsWith('terravex-apex-shell-') && key !== CACHE_NAME).map(key => caches.delete(key)));
+    await self.clients.claim();
+  })());
+});
+
+self.addEventListener('fetch', event => {
+  const request = event.request;
+  if (request.method !== 'GET') return;
+  const url = new URL(request.url);
+  if (url.origin !== self.location.origin) return; // Never cache public feeds as if they were live.
+
+  if (request.mode === 'navigate') {
+    event.respondWith((async () => {
+      try {
+        const response = await fetch(request);
+        if (response && response.ok) {
+          const cache = await caches.open(CACHE_NAME);
+          await cache.put(request, response.clone()).catch(() => {});
+        }
+        return response;
+      } catch (_) {
+        const cached = await caches.match(request, { ignoreSearch: true })
+          || await caches.match(new URL('./index.html', SCOPE_URL).href);
+        if (cached) return cached;
+        return new Response('<!doctype html><meta charset="utf-8"><title>TERRAVEX offline</title><h1>TERRAVEX APEX</h1><p>The app shell has not been cached yet. Open the app once while online, then retry.</p>', { headers: { 'Content-Type': 'text/html; charset=utf-8' }, status: 503 });
       }
-      return client.focus();
+    })());
+    return;
+  }
+
+  event.respondWith((async () => {
+    const cached = await caches.match(request, { ignoreSearch: true });
+    if (cached) return cached;
+    try {
+      const response = await fetch(request);
+      if (response && response.ok && response.type !== 'opaque') {
+        const cache = await caches.open(CACHE_NAME);
+        await cache.put(request, response.clone()).catch(() => {});
+      }
+      return response;
+    } catch (_) {
+      return new Response('This TERRAVEX resource is not cached and the network is unavailable.', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
     }
-    if (self.clients.openWindow) return self.clients.openWindow(target);
   })());
 });

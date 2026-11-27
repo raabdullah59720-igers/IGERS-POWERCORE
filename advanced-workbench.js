@@ -1,0 +1,3750 @@
+(()=>{'use strict';
+const $=id=>document.getElementById(id);const fmt=(n,d=1)=>Number.isFinite(Number(n))?Number(n).toLocaleString(undefined,{maximumFractionDigits:d}):'—';const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let lastAir=null,lastEvents=[],lastGeo=null,lastEnergy=null,lastDeviceFix=null,healthLast=[],eonetBaseline=false,lastEonetIds=new Set(),airAboveThreshold=false;
+async function fetchWithTimeout(url,ms=11000,textMode=false){const c=new AbortController(),t=setTimeout(()=>c.abort(),ms);try{const r=await fetch(url,{signal:c.signal,cache:'no-store'});if(!r.ok)throw new Error('HTTP '+r.status);return textMode?await r.text():await r.json()}finally{clearTimeout(t)}}
+function badge(id,text,kind=''){const e=$(id);if(!e)return;e.textContent=text;e.className='badge'+(kind?' '+kind:'')}
+function status(id,text,kind=''){const e=$(id);if(!e)return;e.textContent=text;e.className='adv-status'+(kind?' '+kind:'')}
+function download(name,data,mime='application/json'){const blob=new Blob([data],{type:mime}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)}
+function coordsFromSelect(id){const p=$(id)?.value.split(',')||[];return {lat:Number(p[0]),lon:Number(p[1]),name:p.slice(2).join(',')||'Selected location'}}
+function aqiBand(v){if(!Number.isFinite(v))return {name:'Unavailable',color:'#7f9bb4'};if(v<=50)return{name:'Good',color:'#4de0ae'};if(v<=100)return{name:'Moderate',color:'#ffc66b'};if(v<=150)return{name:'Unhealthy for sensitive groups',color:'#ff986e'};if(v<=200)return{name:'Unhealthy',color:'#ff647c'};if(v<=300)return{name:'Very unhealthy',color:'#b18aff'};return{name:'Hazardous',color:'#ff5473'}}
+function drawLineChart(canvas,series){if(!canvas)return;const ctx=canvas.getContext('2d'),w=canvas.width,h=canvas.height;ctx.clearRect(0,0,w,h);ctx.fillStyle='#071421';ctx.fillRect(0,0,w,h);ctx.strokeStyle='#17374b';ctx.lineWidth=1;for(let i=1;i<=4;i++){ctx.beginPath();ctx.moveTo(36,i*(h-36)/5);ctx.lineTo(w-12,i*(h-36)/5);ctx.stroke()}const all=series.flatMap(x=>x.values).filter(Number.isFinite);if(all.length<2){ctx.fillStyle='#7f9bb4';ctx.font='13px system-ui';ctx.fillText('No valid model series available',18,30);return}const mn=Math.min(0,...all),mx=Math.max(...all)*1.1||1;const colors=['#44e2ee','#ffc66b','#9a83ff'];series.forEach((s,j)=>{const vals=s.values.filter(Number.isFinite);if(vals.length<2)return;ctx.strokeStyle=colors[j%colors.length];ctx.lineWidth=2.5;ctx.beginPath();vals.forEach((v,i)=>{const x=36+i*(w-52)/(vals.length-1),y=h-24-(v-mn)/(mx-mn||1)*(h-54);i?ctx.lineTo(x,y):ctx.moveTo(x,y)});ctx.stroke()});ctx.fillStyle='#9ab6c9';ctx.font='11px system-ui';ctx.fillText('Max '+fmt(mx,1),38,15);ctx.fillText('0',7,h-22);let lx=46;series.forEach((s,i)=>{ctx.fillStyle=['#44e2ee','#ffc66b','#9a83ff'][i%3];ctx.fillRect(lx, h-13, 10, 3);ctx.fillStyle='#9ab6c9';ctx.fillText(s.label,lx+14,h-9);lx+=Math.min(210,ctx.measureText(s.label).width+40)})}
+async function loadAir(latOverride=null,lonOverride=null,nameOverride=null){const point=latOverride!==null?{lat:Number(latOverride),lon:Number(lonOverride),name:nameOverride||'Device location'}:coordsFromSelect('aqLocation');if(!Number.isFinite(point.lat)||!Number.isFinite(point.lon)||Math.abs(point.lat)>90||Math.abs(point.lon)>180){status('aqMessage','Invalid coordinates. Check the selected reference location.','bad');return}badge('aqStatus','FETCHING','sim');status('aqMessage','Requesting model fields from Open-Meteo…');const url='https://air-quality-api.open-meteo.com/v1/air-quality?latitude='+encodeURIComponent(point.lat)+'&longitude='+encodeURIComponent(point.lon)+'&current=pm10,pm2_5,us_aqi,european_aqi,ozone,nitrogen_dioxide&hourly=pm2_5,pm10,us_aqi&forecast_days=2&timezone=Asia%2FDhaka';try{const d=await fetchWithTimeout(url);if(!d.current||!d.hourly)throw new Error('Required air-quality fields missing');lastAir={...d,queryPoint:point,receivedAt:new Date().toISOString(),url};const c=d.current,aqi=Number(c.us_aqi),band=aqiBand(aqi);const aqThreshold=Math.max(0,Math.min(500,Number($('aqAlertThreshold')?.value||150)));if(!$('aqAlertEnabled')?.checked)airAboveThreshold=false;else if(Number.isFinite(aqi)&&aqi>=aqThreshold&&!airAboveThreshold){window.dispatchEvent(new CustomEvent('terravex:advanced-alert',{detail:{type:'AIR QUALITY MODEL',title:'Air-quality model crossed selected threshold',detail:point.name+' · model US AQI '+Math.round(aqi)+' reached configured threshold '+aqThreshold+'. This is modeled data, not a regulatory station alert.',level:aqi>=200?'high':'warn',source:'Open-Meteo/CAMS model',id:'aqi-'+point.lat.toFixed(3)+'-'+point.lon.toFixed(3)+'-'+Math.floor(Date.now()/3600000),notify:true}}));airAboveThreshold=true;}else if(Number.isFinite(aqi)&&aqi<aqThreshold)airAboveThreshold=false;$('aqCity').textContent=point.name;$('aqIndex').textContent=Number.isFinite(aqi)?Math.round(aqi):'—';$('aqCategory').textContent=band.name;$('aqGauge').style.background='conic-gradient('+band.color+' 0 100%)';$('aqPm25').textContent=fmt(Number(c.pm2_5),1);$('aqPm10').textContent=fmt(Number(c.pm10),1);$('aqOzone').textContent=fmt(Number(c.ozone),1);$('aqNo2').textContent=fmt(Number(c.nitrogen_dioxide),1);$('aqEuIndex').textContent=fmt(Number(c.european_aqi),0);$('aqGrid').textContent=fmt(Number(d.latitude),3)+', '+fmt(Number(d.longitude),3);$('aqStamp').textContent='Model time: '+(c.time||'not supplied')+' · retrieved '+new Date(lastAir.receivedAt).toLocaleString();const times=d.hourly.time||[],vals=(d.hourly.pm2_5||[]).slice(0,24).map(Number),pm10=(d.hourly.pm10||[]).slice(0,24).map(Number);drawLineChart($('aqChart'),[{label:'PM2.5 µg/m³',values:vals},{label:'PM10 µg/m³',values:pm10}]);badge('aqStatus','MODEL RESPONSE','sim');status('Model response received. This is CAMS-based model output, not a direct air-monitor measurement. AQI bands shown here are the US AQI categories from the API, not Bangladesh regulatory grading.','good');return true}catch(e){badge('aqStatus','OFFLINE','warn');status('Air-quality endpoint unavailable: '+String(e.message||e)+'. No readings have been invented.','bad');return false}}
+function useDeviceForAir(){if(!navigator.geolocation){status('aqMessage','Geolocation is unavailable in this browser.','bad');return}if(!window.isSecureContext){status('aqMessage','Use HTTPS/ GitHub Pages to request device location.','bad');return}status('aqMessage','Requesting one device location fix. If you grant permission, coordinates are then sent to Open-Meteo for this explicit lookup.');navigator.geolocation.getCurrentPosition(p=>loadAir(p.coords.latitude,p.coords.longitude,'Device location (permission granted)'),e=>status('aqMessage','Location not available ('+e.message+'). Use a preset location or allow permission.','warn'),{enableHighAccuracy:true,timeout:18000,maximumAge:3000})}
+function initAir(){if(!$('page-airquality'))return;$('aqRefresh')?.addEventListener('click',()=>loadAir());$('aqLocation')?.addEventListener('change',()=>loadAir());$('aqUseLocation')?.addEventListener('click',useDeviceForAir);$('aqExport')?.addEventListener('click',()=>{if(!lastAir){status('aqMessage','Load a model series first.','warn');return}const h=lastAir.hourly,t=h.time||[],rows=[['time_local','pm2_5_ug_m3','pm10_ug_m3','us_aqi_model']];for(let i=0;i<t.length;i++)rows.push([t[i],h.pm2_5?.[i]??'',h.pm10?.[i]??'',h.us_aqi?.[i]??'']);download('terravex-air-quality-model.csv',rows.map(r=>r.map(v=>'"'+String(v).replaceAll('"','""')+'"').join(',')).join('\r\n'),'text/csv')});}
+const evtType=e=>{const cats=(e.categories||[]).map(c=>(c.id||c.title||'').toLowerCase()).join(' ');if(cats.includes('storm'))return'storm';if(cats.includes('wildfire')||cats.includes('fire'))return'fire';if(cats.includes('volcano'))return'volcano';return'other'};
+function eventPoint(e){const arr=Array.isArray(e.geometry)?e.geometry:[];function firstPair(node){if(!Array.isArray(node))return null;if(node.length>=2&&typeof node[0]==='number'&&typeof node[1]==='number')return [node[0],node[1]];for(const child of node){const p=firstPair(child);if(p)return p;}return null}for(let i=arr.length-1;i>=0;i--){const p=firstPair(arr[i]?.coordinates);if(p)return {lon:p[0],lat:p[1],date:arr[i].date||''}}return null}
+function drawEonet(){const c=$('eonetCanvas');if(!c)return;const ctx=c.getContext('2d'),w=c.width,h=c.height;ctx.clearRect(0,0,w,h);ctx.fillStyle='#061421';ctx.fillRect(0,0,w,h);ctx.strokeStyle='#18374b';ctx.lineWidth=1;for(let lon=-150;lon<=150;lon+=30){const x=(lon+180)/360*w;ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,h);ctx.stroke()}for(let lat=-60;lat<=60;lat+=30){const y=(90-lat)/180*h;ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(w,y);ctx.stroke()}// Low-detail continent silhouettes are schematic, not boundary data.
+const polys=[[[-168,70],[-130,72],[-105,55],[-80,48],[-60,20],[-82,5],[-110,25],[-130,50]],[[-80,12],[-50,5],[-35,-20],[-70,-55],[-80,-20]],[[-18,35],[40,35],[52,5],[30,-35],[10,-30],[-5,0]],[[-10,70],[50,65],[145,55],[170,40],[120,10],[95,0],[75,20],[45,30],[15,45]],[ [112,-12],[155,-10],[150,-40],[120,-45] ]];ctx.fillStyle='#183a4a';ctx.strokeStyle='#2a6074';for(const p of polys){ctx.beginPath();p.forEach(([lon,lat],i)=>{const x=(lon+180)/360*w,y=(90-lat)/180*h;i?ctx.lineTo(x,y):ctx.moveTo(x,y)});ctx.closePath();ctx.fill();ctx.stroke()}const filtered=lastEvents.filter(e=>{const sel=$('eonetFilter')?.value||'all';return sel==='all'||(e.categories||[]).some(c=>c.id===sel||c.title?.toLowerCase().replaceAll(' ','')===sel.toLowerCase())});filtered.forEach(e=>{const p=eventPoint(e);if(!p||Math.abs(p.lat)>90||Math.abs(p.lon)>180)return;const x=(p.lon+180)/360*w,y=(90-p.lat)/180*h,t=evtType(e),color=t==='storm'?'#44e2ee':t==='fire'?'#ff986e':t==='volcano'?'#ff647c':'#b9a0ff';ctx.beginPath();ctx.fillStyle=color;ctx.shadowColor=color;ctx.shadowBlur=9;ctx.arc(x,y,4,0,Math.PI*2);ctx.fill();ctx.shadowBlur=0;ctx.beginPath();ctx.strokeStyle=color+'99';ctx.arc(x,y,8,0,Math.PI*2);ctx.stroke()});ctx.fillStyle='#8caabe';ctx.font='12px system-ui';ctx.fillText(filtered.length+' returned open event(s) · schematic geographic plot',12,h-12)}
+function renderEvents(){const sel=$('eonetFilter')?.value||'all',list=lastEvents.filter(e=>sel==='all'||(e.categories||[]).some(c=>c.id===sel||c.title?.toLowerCase().replaceAll(' ','')===sel.toLowerCase()));$('eonetCount').textContent=lastEvents.length;$('eonetStorms').textContent=lastEvents.filter(e=>evtType(e)==='storm').length;$('eonetFires').textContent=lastEvents.filter(e=>evtType(e)==='fire').length;$('eonetVolcanoes').textContent=lastEvents.filter(e=>evtType(e)==='volcano').length;drawEonet();const host=$('eonetList');if(!host)return;if(!list.length){host.innerHTML='<div class="muted">No matching open events in this response. This does not mean no hazards exist.</div>';return}host.innerHTML=list.slice(0,70).map(e=>{const p=eventPoint(e),type=evtType(e),icon=type==='storm'?'ϟ':type==='fire'?'♨':type==='volcano'?'△':'◉',cat=(e.categories||[]).map(c=>c.title||c.id).join(', ')||'Uncategorized',time=p?.date?new Date(p.date).toLocaleString():'Time unavailable';const link=e.link||'https://eonet.gsfc.nasa.gov/docs/v3';return '<article class="adv-event"><span class="adv-event-icon">'+icon+'</span><div><b>'+esc(e.title||'Untitled natural event')+'</b><small>'+esc(cat)+' · '+esc(time)+'</small><small>'+(p?fmt(p.lat,2)+'°, '+fmt(p.lon,2)+'°':'No point coordinate in latest geometry')+'</small><a href="'+esc(link)+'" target="_blank" rel="noopener">SOURCE RECORD ↗</a></div></article>'}).join('')}
+async function loadEonet(){badge('eonetStatus','FETCHING','sim');status('eonetMessage','Retrieving NASA EONET v3 open-event catalogue…');try{const d=await fetchWithTimeout('https://eonet.gsfc.nasa.gov/api/v3/events?status=open&limit=100',13000);if(!Array.isArray(d.events))throw new Error('Unexpected EONET response');lastEvents=d.events;const nextIds=new Set(lastEvents.map(e=>String(e.id)));if(eonetBaseline&&$('eonetWatchToggle')?.checked){for(const ev of lastEvents.filter(e=>!lastEonetIds.has(String(e.id)))){const cat=(ev.categories||[]).map(c=>c.title||c.id).join(', ')||'Uncategorized';window.dispatchEvent(new CustomEvent('terravex:advanced-alert',{detail:{type:'NASA EONET',title:'New global natural-event record listed',detail:(ev.title||'Untitled event')+' · '+cat+'. Curated global catalogue entry; not a local official warning.',level:'info',source:'NASA EONET v3',id:String(ev.id),notify:false}}));}}lastEonetIds=nextIds;eonetBaseline=true;renderEvents();badge('eonetStatus','SOURCE CONNECTED','live');status('eonetMessage','Retrieved '+lastEvents.length+' open curated events at '+new Date().toLocaleString()+'. Categories and location precision depend on source records. Not an official local warning feed.','good')}catch(e){badge('eonetStatus','OFFLINE','warn');status('eonetMessage','NASA EONET endpoint unavailable: '+String(e.message||e)+'. No synthetic events have been substituted.','bad');$('eonetList').innerHTML='<p class="muted">No remote response. Try again later or open the NASA EONET site directly.</p>'}}
+function initEonet(){if(!$('page-nasaevents'))return;$('eonetRefresh')?.addEventListener('click',loadEonet);$('eonetFilter')?.addEventListener('change',renderEvents)}
+function haversineM(lat1,lon1,lat2,lon2){const rad=x=>x*Math.PI/180,R=6371008.8,dlat=rad(lat2-lat1),dlon=rad(lon2-lon1),a=Math.sin(dlat/2)**2+Math.cos(rad(lat1))*Math.cos(rad(lat2))*Math.sin(dlon/2)**2;return 2*R*Math.asin(Math.min(1,Math.sqrt(a)))}
+function initialBearing(lat1,lon1,lat2,lon2){const r=x=>x*Math.PI/180,y=Math.sin(r(lon2-lon1))*Math.cos(r(lat2)),x=Math.cos(r(lat1))*Math.sin(r(lat2))-Math.sin(r(lat1))*Math.cos(r(lat2))*Math.cos(r(lon2-lon1));return (Math.atan2(y,x)*180/Math.PI+360)%360}
+function drawGeo(distance,bearing){const c=$('geoVectorCanvas');if(!c)return;const x=c.getContext('2d'),w=c.width,h=c.height;x.clearRect(0,0,w,h);const g=x.createLinearGradient(0,0,w,h);g.addColorStop(0,'#081d2d');g.addColorStop(1,'#06111b');x.fillStyle=g;x.fillRect(0,0,w,h);x.strokeStyle='#17394c';for(let i=1;i<8;i++){x.beginPath();x.moveTo(i*w/8,0);x.lineTo(i*w/8,h);x.stroke()}for(let i=1;i<5;i++){x.beginPath();x.moveTo(0,i*h/5);x.lineTo(w,i*h/5);x.stroke()}const cx=w*.5,cy=h*.55,angle=(bearing||0)*Math.PI/180,len=Math.min(w*.34,Math.max(35,Math.log10(Math.max(distance||0,0)+1)*65)),ex=cx+Math.sin(angle)*len,ey=cy-Math.cos(angle)*len;x.strokeStyle='#2f9bb9';x.fillStyle='#44e2ee';x.lineWidth=2;x.beginPath();x.arc(cx,cy,9,0,Math.PI*2);x.fill();x.stroke();x.strokeStyle='#44e2ee';x.lineWidth=4;x.shadowColor='#44e2ee';x.shadowBlur=12;x.beginPath();x.moveTo(cx,cy);x.lineTo(ex,ey);x.stroke();x.beginPath();x.moveTo(ex,ey);x.lineTo(ex-10*Math.cos(angle-.45),ey-10*Math.sin(angle-.45));x.moveTo(ex,ey);x.lineTo(ex-10*Math.cos(angle+.45),ey-10*Math.sin(angle+.45));x.stroke();x.shadowBlur=0;x.fillStyle='#e0f7ff';x.font='bold 15px system-ui';x.textAlign='center';x.fillText('Epoch B',ex,ey-15);x.fillStyle='#a8c4d7';x.fillText('Epoch A',cx,cy+28);x.textAlign='left';x.font='12px system-ui';x.fillText('Direction '+fmt(bearing,2)+'°',15,22);x.fillText('Line length is visually scaled, not a map scale',15,h-14)}
+function calcGeo(){lastGeo=null;const a={lat:Number($('geoLatA').value),lon:Number($('geoLonA').value)},b={lat:Number($('geoLatB').value),lon:Number($('geoLonB').value)},years=Number($('geoYears').value),sigma=Number($('geoSigma').value);if(![a.lat,a.lon,b.lat,b.lon,years,sigma].every(Number.isFinite)||Math.abs(a.lat)>90||Math.abs(b.lat)>90||Math.abs(a.lon)>180||Math.abs(b.lon)>180||years<=0||sigma<0){['geoDistance','geoBearing','geoRate','geoRateSigma'].forEach(id=>{if($(id))$(id).textContent='—'});$('geoEquation').textContent='Calculation blocked by invalid input.';status('geoMessage','Invalid input. Latitude must be ±90°, longitude ±180°, duration positive, uncertainty non-negative.','bad');return}const d=haversineM(a.lat,a.lon,b.lat,b.lon),bearing=initialBearing(a.lat,a.lon,b.lat,b.lon),v=d*1000/years,sigRate=Math.sqrt(2)*sigma/years;lastGeo={epochA:a,epochB:b,durationYears:years,perEpochHorizontalSigmaMm:sigma,displacementM:d,azimuthDeg:bearing,rateMmPerYear:v,rateSigmaOneSigmaMmPerYear:sigRate,method:'Spherical haversine; independent equal epoch uncertainties; approximate local horizontal analysis',classification:'User-input calculation; not live GNSS telemetry',calculatedAt:new Date().toISOString()};$('geoDistance').textContent=d<1?fmt(d*1000,2)+' mm':fmt(d,4)+' m';$('geoBearing').textContent=fmt(bearing,2)+'°';$('geoRate').textContent=fmt(v,3)+' mm/year';$('geoRateSigma').textContent='±'+fmt(sigRate,3)+' mm/year';$('geoEquation').textContent='v = '+fmt(d,6)+' m / '+fmt(years,3)+' yr = '+fmt(v,3)+' mm/yr; σv = √(σA²+σB²)/Δt = '+fmt(sigRate,3)+' mm/yr';drawGeo(d,bearing);status('Calculation complete. Results describe the coordinate inputs only. Real tectonic motion requires reference-frame-corrected survey epochs, monument stability and formal uncertainty analysis.','good')}
+function useLastFixForGeo(){if(!lastDeviceFix){status('geoMessage','No location-sharing event available. Open Live Location, opt into the Bangladesh map overlay, and obtain a position fix. Device position is not a substitute for survey-grade GNSS.','warn');return}const lat=Number(lastDeviceFix.lat),lon=Number(lastDeviceFix.lon);$('geoLatB').value=lat.toFixed(8);$('geoLonB').value=lon.toFixed(8);status('geoMessage','Copied a recent browser location into Epoch B. Consumer device location is not survey-quality and should not be interpreted as plate displacement.','warn');calcGeo()}
+function initGeo(){if(!$('page-geodesy'))return;$('geoCalculate')?.addEventListener('click',calcGeo);$('geoExport')?.addEventListener('click',()=>{if(!lastGeo)calcGeo();if(lastGeo)download('terravex-gnss-geodesy-scenario.json',JSON.stringify(lastGeo,null,2))});$('geoUseLocation')?.addEventListener('click',useLastFixForGeo);window.addEventListener('terravex:live-location',e=>{const d=e.detail||{};if(Number.isFinite(d.lat)&&Number.isFinite(d.lon))lastDeviceFix=d});$('geoLatA')?.addEventListener('change',()=>status('geoMessage','Inputs changed; press Calculate displacement to update the result.','warn'));calcGeo()}
+const energyIds=['enPV','enSun','enDerate','enWind','enCF','enFlow','enHead','enHydroEta','enHydroHours','enLoad','enBattery','enGridFactor','enPvCapex','enWindCapex','enHydroCapex','enBatteryCapex','enTariff'];
+function energyInputs(){const o={};for(const id of energyIds){o[id]=Number($(id)?.value);if(!Number.isFinite(o[id])||o[id]<0)throw new Error('All input values must be non-negative finite numbers.')}if(o.enDerate>100||o.enCF>100||o.enHydroEta>100||o.enHydroHours>24||o.enSun>12||o.enLoad===0)throw new Error('Check percentage/hour ranges and load > 0.');return o}
+function drawEnergy(r){const c=$('enFlowCanvas');if(!c)return;const ctx=c.getContext('2d'),w=c.width,h=c.height;ctx.clearRect(0,0,w,h);ctx.fillStyle='#061421';ctx.fillRect(0,0,w,h);for(let i=0;i<12;i++){ctx.strokeStyle='rgba(56,124,154,.12)';ctx.beginPath();ctx.moveTo(i*w/12,0);ctx.lineTo(i*w/12,h);ctx.stroke()}const boxes=[{x:20,y:32,w:145,h:60,name:'SOLAR PV',val:fmt(r.pv,1)+' kWh/d',color:'#ffc66b'},{x:20,y:134,w:145,h:60,name:'WIND',val:fmt(r.wind,1)+' kWh/d',color:'#44e2ee'},{x:20,y:236,w:145,h:60,name:'MICRO-HYDRO',val:fmt(r.hydro,2)+' kWh/d',color:'#9a83ff'}];for(const b of boxes){ctx.fillStyle='#0b2234';ctx.strokeStyle=b.color;ctx.lineWidth=1.5;ctx.beginPath();ctx.roundRect(b.x,b.y,b.w,b.h,10);ctx.fill();ctx.stroke();ctx.fillStyle=b.color;ctx.font='bold 10px system-ui';ctx.fillText(b.name,b.x+12,b.y+21);ctx.fillStyle='#deeff8';ctx.font='bold 13px system-ui';ctx.fillText(b.val,b.x+12,b.y+44);ctx.beginPath();ctx.strokeStyle=b.color;ctx.lineWidth=2;ctx.moveTo(b.x+b.w,b.y+b.h/2);ctx.bezierCurveTo(230,b.y+b.h/2,220,175,295,175);ctx.stroke();for(let k=0;k<4;k++){const xx=b.x+b.w+((Date.now()/18+k*55)%115);ctx.fillStyle=b.color;ctx.globalAlpha=.35;ctx.beginPath();ctx.arc(xx,b.y+b.h/2,2.2,0,Math.PI*2);ctx.fill();ctx.globalAlpha=1}}
+function node(x,y,w,h,title,sub,color){ctx.fillStyle='#0a1e2e';ctx.strokeStyle=color;ctx.lineWidth=2;ctx.beginPath();ctx.roundRect(x,y,w,h,12);ctx.fill();ctx.stroke();ctx.fillStyle=color;ctx.font='bold 12px system-ui';ctx.fillText(title,x+12,y+25);ctx.fillStyle='#a4c0d2';ctx.font='11px system-ui';ctx.fillText(sub,x+12,y+47)}node(295,140,170,74,'POWER CONVERSION','inverter / controller','#44e2ee');node(510,72,135,68,'BATTERY','storage scenario','#9a83ff');node(510,208,135,68,'LOAD','daily demand','#4de0ae');ctx.strokeStyle='#44e2ee';ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(465,163);ctx.lineTo(510,106);ctx.moveTo(465,188);ctx.lineTo(510,237);ctx.stroke();ctx.fillStyle='#b6cfdf';ctx.font='10px system-ui';ctx.fillText('Total generation '+fmt(r.total,2)+' kWh/day',295,262);ctx.fillText('Demand '+fmt(r.load,2)+' kWh/day · balance '+(r.balance>=0?'+':'')+fmt(r.balance,2),295,282);ctx.fillStyle=r.balance>=0?'#4de0ae':'#ff986e';ctx.font='bold 12px system-ui';ctx.fillText(r.balance>=0?'SCENARIO SURPLUS':'SCENARIO DEFICIT',295,307)}
+function calculateEnergy(){lastEnergy=null;try{const x=energyInputs(),pv=x.enPV*x.enSun*x.enDerate/100,wind=x.enWind*x.enCF/100*24,hydroPower=9.81*x.enFlow*x.enHead*x.enHydroEta/100,hydro=hydroPower*x.enHydroHours,total=pv+wind+hydro,annual=total*365,loadAnnual=x.enLoad*365,useful=Math.min(annual,loadAnnual),coverage=total/x.enLoad*100,autonomy=x.enBattery/x.enLoad,co2=useful*x.enGridFactor,capex=x.enPV*x.enPvCapex+x.enWind*x.enWindCapex+hydroPower*x.enHydroCapex+x.enBattery*x.enBatteryCapex,savings=useful*x.enTariff,payback=savings>0?capex/savings:Infinity;const r={pv,wind,hydro,hydroPower,total,load:x.enLoad,balance:total-x.enLoad,annual,useful,coverage,autonomy,co2,capex,savings,payback,inputs:x,calcAt:new Date().toISOString()};lastEnergy=r;$('enPVOut').textContent=fmt(pv,2)+' kWh/d';$('enWindOut').textContent=fmt(wind,2)+' kWh/d';$('enHydroOut').textContent=fmt(hydro,3)+' kWh/d';$('enTotalOut').textContent=fmt(total,2)+' kWh/d';$('enCoverage').textContent=fmt(coverage,1)+'%';$('enAutonomy').textContent=fmt(autonomy,2)+' days';$('enUsefulAnnual').textContent=fmt(useful,0)+' kWh/yr';$('enCO2').textContent=fmt(co2,0)+' kg/yr';$('enCapex').textContent='৳'+fmt(capex,0);$('enPayback').textContent=Number.isFinite(payback)?fmt(payback,1)+' years':'Not finite';$('enFormula').textContent='Epv='+fmt(pv,2)+'; Ewind='+fmt(wind,2)+'; Phydro=9.81QHη='+fmt(hydroPower,3)+' kW; Etotal/day='+fmt(total,2)+' kWh; useful annual energy capped at annual load='+fmt(useful,0)+' kWh.';badge('enStatus',total>=x.enLoad?'BALANCE ≥ LOAD':'DEFICIT',''+(total>=x.enLoad?'live':'warn'));status('Scenario recalculated. Resource availability, costs, capacity factor, performance ratio and grid emissions are user inputs. No source-specific Bangladesh market price or audited site yield is implied.','good');drawEnergy(r)}catch(e){badge('enStatus','INVALID INPUT','warn');status('Calculation blocked: '+String(e.message||e),'bad')}}
+function initEnergy(){if(!$('page-energyplanner'))return;$('enCalculate')?.addEventListener('click',calculateEnergy);$('enReset')?.addEventListener('click',()=>{const defs={enPV:5,enSun:4.2,enDerate:78,enWind:2,enCF:18,enFlow:.015,enHead:2,enHydroEta:55,enHydroHours:12,enLoad:14,enBattery:12,enGridFactor:.55,enPvCapex:90000,enWindCapex:150000,enHydroCapex:160000,enBatteryCapex:25000,enTariff:8};for(const [id,v] of Object.entries(defs))$(id).value=v;calculateEnergy()});$('enExport')?.addEventListener('click',()=>{calculateEnergy();if(lastEnergy)download('terravex-hybrid-energy-scenario.json',JSON.stringify({...lastEnergy,classification:'engineering estimate; not a commissioned project proposal'},null,2))});energyIds.forEach(id=>$(id)?.addEventListener('change',()=>{badge('enStatus','CHANGES PENDING','sim')}));calculateEnergy()}
+const probes=[{id:'usgs',name:'USGS earthquake GeoJSON',url:'https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_day.geojson',kind:'json'},{id:'weather',name:'Open-Meteo weather model',url:'https://api.open-meteo.com/v1/forecast?latitude=23.8103&longitude=90.4125&current=temperature_2m&timezone=Asia%2FDhaka',kind:'json'},{id:'air',name:'Open-Meteo air-quality model',url:'https://air-quality-api.open-meteo.com/v1/air-quality?latitude=23.8103&longitude=90.4125&current=pm2_5,us_aqi&timezone=Asia%2FDhaka',kind:'json'},{id:'eonet',name:'NASA EONET v3',url:'https://eonet.gsfc.nasa.gov/api/v3/events?status=open&limit=1',kind:'json'},{id:'gibs',name:'NASA GIBS WMS',url:'https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi?service=WMS&request=GetCapabilities',kind:'text'},{id:'marine',name:'Open-Meteo Marine model',url:'https://marine-api.open-meteo.com/v1/marine?latitude=21.4272&longitude=92.0058&current=wave_height,sea_level_height_msl&timezone=Asia%2FDhaka',kind:'json'},{id:'gebco',name:'GEBCO bathymetry WMS',url:'https://wms.gebco.net/mapserv?SERVICE=WMS&REQUEST=GetCapabilities&VERSION=1.3.0',kind:'text'}];
+function renderHealth(rows){const host=$('healthRows');if(!host)return;host.innerHTML=rows.map(r=>'<div class="health-row"><div><b>'+esc(r.name)+'</b><small>'+esc(r.detail||r.url)+'</small><small>Checked: '+esc(r.checked||'—')+'</small></div><div class="health-side"><span class="health-pill '+(r.state==='UP'?'up':r.state==='DOWN'?'down':'degraded')+'">'+esc(r.state)+'</span><strong>'+(Number.isFinite(r.ms)?fmt(r.ms,0)+' ms':'—')+'</strong><em>'+esc(r.http||'no status')+'</em></div></div>').join('')}
+async function probeOne(p){const t=performance.now();try{const body=await fetchWithTimeout(p.url,8500,p.kind==='text');if(p.kind==='json'&&(!body||typeof body!=='object'))throw new Error('Unexpected response');if(p.kind==='text'&&!String(body).includes('WMS_Capabilities')&&!String(body).includes('WMT_MS_Capabilities'))throw new Error('Capabilities XML signature not detected');return {...p,state:'UP',ms:performance.now()-t,http:'HTTP 200',detail:'Request succeeded; endpoint response parsed',checked:new Date().toLocaleTimeString()}}catch(e){return {...p,state:'UNVERIFIED',ms:performance.now()-t,http:'not reached',detail:'Browser probe failed (network, CORS, timeout or provider error): '+String(e.message||e).slice(0,100),checked:new Date().toLocaleTimeString()}}}
+async function runHealth(){badge('healthSummary','PROBING','sim');$('healthProbe').disabled=true;renderHealth(probes.map(p=>({...p,state:'WAITING',detail:'Request pending'})));const rows=await Promise.all(probes.map(probeOne));healthLast=rows;renderHealth(rows);const up=rows.filter(r=>r.state==='UP').length;badge('healthSummary',up+'/'+rows.length+' RESPONDING',up===rows.length?'live':up?'warn':'warn');}
+async function setupPWA(){
+ if(!$('pwaStatus'))return;
+ const scopeUrl=new URL('./',document.baseURI);
+ const currentIsInstalled=!!(window.matchMedia&&window.matchMedia('(display-mode: standalone)').matches)||window.navigator.standalone===true;
+ if(currentIsInstalled){badge('pwaStatus','APP INSTALLED','live');$('pwaMessage').textContent='TERRAVEX APEX is running in standalone app mode.';}
+ if(!window.isSecureContext||!('serviceWorker'in navigator)){
+  badge('pwaStatus','SECURE ORIGIN REQUIRED','warn');
+  $('pwaMessage').textContent='The page cannot register an offline service worker here. Do not open index.html directly as file://. Serve over HTTPS (GitHub Pages) or run START-TERRAVEX-WEB-APP.bat for http://127.0.0.1:8000.';
+  $('pwaCacheState').textContent='NOT AVAILABLE';$('pwaCacheBar').style.width='0%';return;
+ }
+ try{
+  const manifestLink=document.querySelector('link[rel="manifest"]');
+  if(!manifestLink)throw new Error('No web app manifest link found in index.html.');
+  const manifestResponse=await fetch(manifestLink.href,{cache:'no-store'});
+  if(!manifestResponse.ok)throw new Error('Manifest request returned HTTP '+manifestResponse.status+'.');
+  const manifest=await manifestResponse.json();
+  if(!(manifest.name||manifest.short_name)||!manifest.start_url||!(manifest.display||manifest.display_override))throw new Error('Manifest is missing a required name, start_url, or display setting.');
+  const icons=Array.isArray(manifest.icons)?manifest.icons:[];
+  if(!icons.some(i=>(i.sizes||'').split(/\s+/).includes('192x192'))||!icons.some(i=>(i.sizes||'').split(/\s+/).includes('512x512')))throw new Error('Manifest must declare 192×192 and 512×512 icons.');
+  const startUrl=new URL(manifest.start_url,manifestLink.href);
+  if(startUrl.origin!==location.origin||!startUrl.pathname.startsWith(scopeUrl.pathname))throw new Error('Manifest start_url must remain inside the deployed app scope.');
+  const reg=await navigator.serviceWorker.register(new URL('./sw.js',document.baseURI),{scope:scopeUrl.pathname,updateViaCache:'none'});
+  await Promise.race([navigator.serviceWorker.ready,new Promise((_,reject)=>setTimeout(()=>reject(new Error('Service worker activation timed out after 12 seconds. Check the local asset URLs and browser console.')),12000))]);
+  const activeReg=await navigator.serviceWorker.getRegistration(scopeUrl.pathname);
+  if(!activeReg?.active&&!reg.active)throw new Error('Service worker registered but is not active yet. Reload once, then check the PWA diagnostics again.');
+  const names=await caches.keys();
+  const shellName=names.find(n=>n==='terravex-apex-shell-v58');
+  let keyCount=0,missing=[];
+  if(shellName){const cache=await caches.open(shellName);const keys=await cache.keys();keyCount=keys.length;const must=['index.html','styles.css','app.js','advanced-workbench.js','advanced-workbench.css','engineering-depth-system.js','engineering-depth-system.css','architecture-form-studio.js','architecture-form-studio.css','thunderstorm-energy-lab.html','thunderstorm-energy-lab.css','thunderstorm-energy-lab.js','thunderstorm-hero.webp','device-cutaway.webp','magnetic-coils.webp','reference-demonstrator.webp','manifest.webmanifest','icon-192.png','icon-512.png','password-lock.js','password-lock.css','space-comms-relay.js','space-comms-relay.css','earth-traffic-monitor.js','earth-traffic-monitor.css','bangladesh-satellite-intel.js','btcl-signal-hub.js','btcl-signal-hub.css','mobile-network-monitor.js','mobile-network-monitor.css','atmospheric-watch.js','atmospheric-watch.css'];missing=must.filter(s=>!keys.some(k=>new URL(k.url).pathname.endsWith('/'+s)));}
+  if(!shellName||missing.length){badge('pwaStatus','SHELL CACHE INCOMPLETE','warn');$('pwaCacheState').textContent=shellName?'MISSING '+missing.join(', '):'CACHE NOT FOUND';$('pwaCacheBar').style.width='25%';$('pwaMessage').textContent='Manifest passed basic checks and the service worker is active, but the expected v58 shell cache is incomplete. Reload once online, then click “Refresh cached app shell”. Missing: '+(missing.join(', ')||'cache v58')+'.';return;}
+  badge('pwaStatus',currentIsInstalled?'APP INSTALLED':'PWA READY','live');
+  $('pwaMessage').textContent='Manifest, 192/512 icons, deployed start URL, and active service worker were verified. Local shell cache currently contains '+keyCount+' resources. External feeds and maps still need internet. If no in-app prompt appears, use the browser menu installation option.';
+  $('pwaCacheState').textContent='ACTIVE · '+keyCount+' RESOURCES';$('pwaCacheBar').style.width='100%';
+  reg.addEventListener('updatefound',()=>{$('pwaCacheState').textContent='UPDATING';$('pwaCacheBar').style.width='75%';});
+ }catch(e){badge('pwaStatus','PWA CHECK FAILED','warn');$('pwaMessage').textContent='Install diagnostics failed: '+String(e&&e.message||e)+'. Confirm all files were uploaded to the same repository root, then reload the HTTPS/local URL. For one-click local install, run START-TERRAVEX-WEB-APP.bat from the extracted package.';$('pwaCacheState').textContent='DEGRADED';$('pwaCacheBar').style.width='15%';}
+}
+async function refreshPwaShell(){const btn=$('pwaRefresh');if(btn)btn.disabled=true;try{if(!('serviceWorker'in navigator)||!window.isSecureContext)throw new Error('Open this app through HTTPS or http://127.0.0.1.');badge('pwaStatus','UPDATING','sim');$('pwaMessage').textContent='Checking for service-worker updates and refreshing the local app shell…';let reg=await navigator.serviceWorker.getRegistration(new URL('./',document.baseURI).pathname);if(!reg)reg=await navigator.serviceWorker.register(new URL('./sw.js',document.baseURI),{scope:new URL('./',document.baseURI).pathname,updateViaCache:'none'});await reg.update();let worker=reg.installing||reg.waiting;if(worker){await Promise.race([new Promise(resolve=>{if(worker.state==='activated')resolve();else worker.addEventListener('statechange',()=>{if(worker.state==='activated'||worker.state==='redundant')resolve()})}),new Promise((_,reject)=>setTimeout(()=>reject(new Error('Update did not activate within 15 seconds.')),15000))]);}await navigator.serviceWorker.ready;const names=await caches.keys(),name=names.find(n=>n==='terravex-apex-shell-v58');if(!name)throw new Error('The v58 app-shell cache is not ready yet. Confirm all files are uploaded, then reload the page and try again.');const cache=await caches.open(name),keys=await cache.keys();const req=['index.html','styles.css','app.js','advanced-workbench.js','advanced-workbench.css','engineering-depth-system.js','engineering-depth-system.css','architecture-form-studio.js','architecture-form-studio.css','thunderstorm-energy-lab.html','thunderstorm-energy-lab.css','thunderstorm-energy-lab.js','thunderstorm-hero.webp','device-cutaway.webp','magnetic-coils.webp','reference-demonstrator.webp','manifest.webmanifest','icon-192.png','icon-512.png','password-lock.js','password-lock.css','space-comms-relay.js','space-comms-relay.css','earth-traffic-monitor.js','earth-traffic-monitor.css','bangladesh-satellite-intel.js','mobile-network-monitor.js','mobile-network-monitor.css','atmospheric-watch.js','atmospheric-watch.css'];const missing=req.filter(x=>!keys.some(k=>new URL(k.url).pathname.endsWith('/'+x)));if(missing.length)throw new Error('Missing cached files: '+missing.join(', '));badge('pwaStatus','PWA READY','live');$('pwaCacheState').textContent='ACTIVE · '+keys.length+' RESOURCES';$('pwaCacheBar').style.width='100%';$('pwaMessage').textContent='App shell refreshed and required install assets verified ('+keys.length+' cached resources). Reload once to use the updated shell. Live feeds still require internet.';}catch(e){badge('pwaStatus','UPDATE FAILED','warn');$('pwaCacheState').textContent='DEGRADED';$('pwaCacheBar').style.width='20%';$('pwaMessage').textContent='Could not refresh the app shell: '+String(e.message||e)+'. Check the browser console and local file paths.';}finally{if(btn)btn.disabled=false;}}
+function setupCommandPalette(){if(document.getElementById('commandOverlay'))return;const overlay=document.createElement('div');overlay.id='commandOverlay';overlay.className='command-overlay';overlay.innerHTML='<div class="command-dialog" role="dialog" aria-modal="true" aria-labelledby="commandTitle"><div class="command-head"><b id="commandTitle">TERRAVEX COMMAND PALETTE</b><button class="btn small-button" id="commandClose">Esc · Close</button></div><input id="commandSearch" class="command-search" type="search" placeholder="Search panels, tools and operations…" autocomplete="off" aria-label="Search application panels"><div id="commandResults" class="command-results"></div><div class="command-foot">Arrow through the list with mouse or keyboard · Enter to open · Ctrl/⌘ + K to toggle</div></div>';document.body.appendChild(overlay);const pages=[...document.querySelectorAll('.nav button[data-page]')].map(b=>({key:b.dataset.page,title:b.textContent.trim(),symbol:b.querySelector('span')?.textContent||'◈'}));const render=()=>{const q=$('commandSearch').value.toLowerCase().trim(),results=pages.filter(p=>p.title.toLowerCase().includes(q)||p.key.includes(q));$('commandResults').innerHTML=results.map(p=>'<button class="command-result" data-command-page="'+esc(p.key)+'"><span>'+esc(p.symbol)+'</span><span>'+esc(p.title)+'</span><small>OPEN ↵</small></button>').join('')||'<div class="muted" style="padding:18px">No matching panel.</div>';document.querySelectorAll('[data-command-page]').forEach(b=>b.addEventListener('click',()=>{document.querySelector('.nav button[data-page="'+b.dataset.commandPage+'"]')?.click();close()}))};function open(){overlay.classList.add('open');$('commandSearch').value='';render();setTimeout(()=>$('commandSearch').focus(),20)}function close(){overlay.classList.remove('open')}document.querySelectorAll('[data-open-command]').forEach(b=>b.addEventListener('click',open));$('commandClose').addEventListener('click',close);$('commandSearch').addEventListener('input',render);overlay.addEventListener('click',e=>{if(e.target===overlay)close()});document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();overlay.classList.contains('open')?close():open()}if(e.key==='Escape'&&overlay.classList.contains('open'))close()});const top=$('refreshAll');if(top&&!document.getElementById('commandPaletteButton')){const b=document.createElement('button');b.className='btn';b.id='commandPaletteButton';b.textContent='⌘ Command';b.title='Open command palette (Ctrl/⌘ + K)';b.addEventListener('click',open);top.insertAdjacentElement('beforebegin',b)}render()}
+function init(){initAir();initEonet();initGeo();initEnergy();$('healthProbe')?.addEventListener('click',runHealth);$('pwaRefresh')?.addEventListener('click',refreshPwaShell);$('healthGoLocation')?.addEventListener('click',()=>document.querySelector('.nav button[data-page="location"]')?.click());setupPWA();setupCommandPalette();window.addEventListener('resize',()=>{if(lastAir)drawLineChart($('aqChart'),[{label:'PM2.5 µg/m³',values:(lastAir.hourly.pm2_5||[]).slice(0,24).map(Number)},{label:'PM10 µg/m³',values:(lastAir.hourly.pm10||[]).slice(0,24).map(Number)}]);drawEonet();if(lastGeo)drawGeo(lastGeo.displacementM,lastGeo.azimuthDeg);if(lastEnergy)drawEnergy(lastEnergy)});}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init,{once:true});else init();
+})();
+
+
+/* TERRAVEX ENGINEERING STUDIO v46 — geometry-aware live plan and AutoCAD 2007 DXF compatibility. */
+(()=>{'use strict';
+ const $=id=>document.getElementById(id);
+ const LENGTH={m:1,ft:0.3048,cm:0.01,mm:0.001,km:1000};
+ const AREA={m2:1,ft2:0.09290304,acre:4046.8564224,ha:10000,decimal:40.468564224,km2:1000000};
+ const AREA_LABEL={m2:'m²',ft2:'ft²',acre:'ac',ha:'ha',decimal:'decimal',km2:'km²'};
+ const FMT=(n,d=2)=>Number.isFinite(n)?n.toLocaleString(undefined,{maximumFractionDigits:d}):'—';
+ let latest=null,raf=0,angle=0,lastFrame=0,entered=false,earthEntities=[],calcTimer=0;
+ const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+ function input(id){const e=$(id);return e?e.value:'';}
+ const ARCH_PROFILES={
+  residential:{label:'Residential building',short:'Residential',basePlate:720,floorHeight:3.15,glazing:28,waste:7,aspect:1.28,coverageNote:'Residential concept floor plate and site coverage heuristic',zones:[{name:'RESIDENTIAL UNITS',share:64},{name:'SHARED AMENITY / SUPPORT',share:18},{name:'VERTICAL CORE / SERVICES',share:18}],description:'Repeated residential floor plate with dwelling zones, shared amenity/support area and a reserved vertical-service core zone.'},
+  commercial:{label:'Commercial / office building',short:'Commercial office',basePlate:940,floorHeight:3.8,glazing:42,waste:7,aspect:1.32,coverageNote:'Office concept floor plate and site coverage heuristic',zones:[{name:'OPEN OFFICE / WORKSPACE',share:62},{name:'MEETING / SUPPORT',share:20},{name:'VERTICAL CORE / SERVICES',share:18}],description:'Flexible workplace floor plate with open work zones, meeting/support zones and a reserved vertical-service core.'},
+  education:{label:'Education building',short:'Education',basePlate:860,floorHeight:3.6,glazing:32,waste:8,aspect:1.3,coverageNote:'Education concept floor plate and site coverage heuristic',zones:[{name:'LEARNING / TEACHING ZONES',share:62},{name:'ADMIN / SHARED SUPPORT',share:20},{name:'VERTICAL CORE / SERVICES',share:18}],description:'Teaching/learning zones with administrative and shared-support areas. Actual classroom sizes, circulation, accessibility and occupancy must be designed by an architect.'},
+  healthcare:{label:'Healthcare building',short:'Healthcare',basePlate:1080,floorHeight:4.0,glazing:30,waste:8,aspect:1.28,coverageNote:'Healthcare concept floor plate and site coverage heuristic',zones:[{name:'CARE / CLINICAL ZONES',share:55},{name:'STAFF / DIAGNOSTIC SUPPORT',share:27},{name:'VERTICAL CORE / SERVICES',share:18}],description:'Healthcare planning zones for care/clinical functions and staff/diagnostic support. This is not a clinical workflow, infection-control, medical-gas or life-safety layout.'},
+  civic:{label:'Civic / community building',short:'Civic / community',basePlate:820,floorHeight:3.8,glazing:34,waste:7,aspect:1.25,coverageNote:'Civic concept floor plate and site coverage heuristic',zones:[{name:'PUBLIC / ASSEMBLY ZONES',share:60},{name:'ADMIN / COMMUNITY SUPPORT',share:22},{name:'VERTICAL CORE / SERVICES',share:18}],description:'Public-facing/community zones, administration and shared support with a reserved vertical-service zone.'},
+  hotel:{label:'Hotel / hospitality building',short:'Hotel / hospitality',basePlate:840,floorHeight:3.4,glazing:38,waste:8,aspect:1.34,coverageNote:'Hospitality concept floor plate and site coverage heuristic',zones:[{name:'GUEST ACCOMMODATION ZONES',share:62},{name:'AMENITY / HOUSEKEEPING SUPPORT',share:20},{name:'VERTICAL CORE / SERVICES',share:18}],description:'Guest accommodation zones with amenity/housekeeping support. Room module, egress, fire compartments and hotel operations require specialist design.'},
+  mixeduse:{label:'Mixed-use building',short:'Mixed-use',basePlate:980,floorHeight:3.75,glazing:38,waste:8,aspect:1.3,coverageNote:'Mixed-use concept floor plate and site coverage heuristic',zones:[{name:'PRIMARY PUBLIC / COMMERCIAL ZONES',share:58},{name:'SECONDARY / AMENITY SUPPORT',share:24},{name:'VERTICAL CORE / SERVICES',share:18}],description:'Mixed-use floor plate concept with primary public/commercial zones, secondary amenity/support zones and reserved service core.'},
+  industrial:{label:'Non-hazardous industrial building',short:'Non-hazardous industrial',basePlate:1320,floorHeight:4.8,glazing:18,waste:9,aspect:1.45,coverageNote:'Non-hazardous industrial concept floor plate and site coverage heuristic',zones:[{name:'GENERAL WORK / STORAGE ZONES',share:68},{name:'STAFF / SUPPORT ZONES',share:14},{name:'VERTICAL CORE / SERVICES',share:18}],description:'Non-hazardous light industrial/storage planning zones only. Process engineering, hazardous materials, plant layout, heavy equipment foundations and industrial safety systems are excluded.'},
+  duplex:{label:'Duplex residential typology',short:'Duplex residential',basePlate:560,floorHeight:3.15,glazing:30,waste:7,aspect:1.24,minFloors:2,coverageNote:'Two-level linked residential-unit concept heuristic',zones:[{name:'DUPLEX LIVING / PRIVATE ZONES',share:62},{name:'SHARED AMENITY / SUPPORT',share:18},{name:'VERTICAL CORE / SERVICES',share:20}],description:'Duplex residential typology with a two-level dwelling concept. For buildings with more storeys, this represents a repeated duplex-unit planning archetype, not a verified apartment schedule.'},
+  triplex:{label:'Triplex residential typology',short:'Triplex residential',basePlate:600,floorHeight:3.15,glazing:30,waste:7,aspect:1.26,minFloors:3,coverageNote:'Three-level linked residential-unit concept heuristic',zones:[{name:'TRIPLEX LIVING / PRIVATE ZONES',share:62},{name:'SHARED AMENITY / SUPPORT',share:17},{name:'VERTICAL CORE / SERVICES',share:21}],description:'Triplex residential typology with a three-level linked dwelling concept. For buildings with more storeys, this represents a repeated triplex-unit planning archetype, not a verified apartment schedule.'},
+  multinational:{label:'Multinational corporate campus (civilian)',short:'Multinational corporate',basePlate:1180,floorHeight:3.9,glazing:38,waste:7,aspect:1.42,coverageNote:'Civilian multinational office/campus planning heuristic',zones:[{name:'OFFICE / COLLABORATION ZONES',share:58},{name:'MEETING / PUBLIC / AMENITY',share:24},{name:'VERTICAL CORE / SERVICES',share:18}],description:'Civilian multinational office/campus concept with workplace, collaboration, public/amenity and shared services. This is not a security or defence installation design.'},
+  ecofriendly:{label:'Eco-friendly sustainable building',short:'Eco-friendly',basePlate:820,floorHeight:3.35,glazing:25,waste:6,aspect:1.30,coverageNote:'Low-impact building concept heuristic; not an energy model',zones:[{name:'PRIMARY OCCUPIED / DAYLIT ZONES',share:60},{name:'GREEN / SHARED AMENITY ZONES',share:22},{name:'CORE / SERVICE / PLANT ALLOWANCE',share:18}],description:'Eco-friendly concept prioritising passive daylight, shading, natural-ventilation opportunities, rainwater reuse, green-roof allowance and lower-impact finish choices. Energy/carbon performance is not simulated or certified.'},
+  civilprotection:{label:'Civil protection & emergency logistics campus',short:'Civil protection campus',basePlate:1420,floorHeight:4.2,glazing:22,waste:8,aspect:1.48,coverageNote:'Public emergency response campus heuristic',zones:[{name:'PUBLIC EMERGENCY COORDINATION / TRAINING',share:32},{name:'SHELTER / CLINIC / COMMUNITY SUPPORT',share:34},{name:'RELIEF STORAGE / SHARED SERVICES',share:34}],description:'Civilian emergency-management campus for public coordination, community shelter, first-aid/clinic support, training and relief logistics. Military-base, weapons, force-protection and combat-operational layouts are excluded.'}
+ };
+ function floorTier(floors){return floors<=5?{coverage:45,multiplier:1}:floors<=15?{coverage:42,multiplier:1.02}:floors<=30?{coverage:38,multiplier:1.06}:floors<=60?{coverage:32,multiplier:1.12}:{coverage:28,multiplier:1.18};}
+ function polygonPoints(n,side,rotation=-Math.PI/2){const radius=side/(2*Math.sin(Math.PI/n));return Array.from({length:n},(_,i)=>{const t=rotation+2*Math.PI*i/n;return [radius*Math.cos(t),radius*Math.sin(t)]});}
+ function geometryDimensions(area,geometry,aspect){
+  if(geometry==='rectangle'){const a=Math.sqrt(area*aspect),b=area/a;return {dimA:a,dimB:b};}
+  if(geometry==='square')return {dimA:Math.sqrt(area),dimB:Math.sqrt(area)};
+  if(geometry==='circle'){const d=Math.sqrt(4*area/Math.PI);return {dimA:d,dimB:d};}
+  const sides=geometry==='triangle'?3:geometry==='pentagon'?5:geometry==='octagon'?8:0;
+  if(!sides)throw new Error('Choose square, rectangle, circle, triangle, pentagon or octagon geometry.');
+  const side=Math.sqrt(4*area*Math.tan(Math.PI/sides)/sides);return {dimA:side,dimB:side};
+ }
+ function makeAutoAssumptions(floors,use,geometry='rectangle'){
+  if(!Number.isInteger(floors)||floors<1||floors>100)throw new Error('Enter a whole-number storey count from 1 to 100.');
+  const profile=ARCH_PROFILES[use];if(!profile)throw new Error('Choose one of the listed civilian building types.');
+  if(profile.minFloors&&floors<profile.minFloors)throw new Error(profile.label+' requires at least '+profile.minFloors+' storeys in this concept selector.');
+  if(!['square','rectangle','circle','triangle','pentagon','octagon'].includes(geometry))throw new Error('Choose a supported plot geometry.');
+  const tier=floorTier(floors),floorPlate=profile.basePlate*tier.multiplier,coverage=tier.coverage,plotArea=floorPlate/(coverage/100),dims=geometryDimensions(plotArea,geometry,profile.aspect);
+  return {floors,use,profile,floorPlate,coverage,plotArea,dimA:dims.dimA,dimB:dims.dimB,floorHeight:profile.floorHeight,glazing:profile.glazing,waste:profile.waste,aspect:profile.aspect,geometry,source:'Terravex typology and geometry heuristic; not satellite-derived, surveyed or authority-approved'};
+ }
+
+ let currentAuto=null,satelliteContext=null;
+ function autoSummaryHtml(a){const conv={acre:a.plotArea/4046.8564224,ha:a.plotArea/10000,decimal:a.plotArea/40.468564224,ft2:a.plotArea/0.09290304},shapeLabel={square:'Square',rectangle:'Rectangle',circle:'Circular',triangle:'Equilateral triangle',pentagon:'Regular pentagon',octagon:'Regular octagon'}[a.geometry]||a.geometry;const dimensions=a.geometry==='circle'?'Diameter '+FMT(a.dimA,1)+' m':a.geometry==='rectangle'?FMT(a.dimA,1)+' × '+FMT(a.dimB,1)+' m':'Side '+FMT(a.dimA,1)+' m';return '<div class="eng-auto-grid"><span><small>ASSUMED PARCEL</small><b>'+escHtml(shapeLabel)+' · '+dimensions+'</b></span><span><small>LAND AREA</small><b>'+FMT(a.plotArea,0)+' m² · '+FMT(conv.acre,3)+' acre</b></span><span><small>TYPICAL FLOOR PLATE</small><b>'+FMT(a.floorPlate,0)+' m²</b></span><span><small>CONCEPT HEIGHT</small><b>'+FMT(a.floors*a.floorHeight,1)+' m</b></span><span><small>SITE COVERAGE ASSUMPTION</small><b>'+FMT(a.coverage,0)+'%</b></span><span><small>OTHER AREA UNITS</small><b>'+FMT(conv.ha,3)+' ha · '+FMT(conv.decimal,1)+' decimal</b></span></div><p>Auto-selected '+escHtml(shapeLabel.toLowerCase())+' plot. '+escHtml(a.profile.description)+' These dimensions are planning assumptions, not a surveyed parcel or satellite measurement.</p>'+(a.geometry==='triangle'||a.geometry==='pentagon'||a.geometry==='octagon'?'<p>Regular-polygon geometry is idealised. Boundary setbacks, easements, legal corners and buildable area must be verified by a licensed surveyor.</p>':'');}
+ function applyAutoAssumptions(){const floors=Number(input('engFloors')),use=input('engUse')||'residential',geometry=input('engGeometry')||'rectangle',a=makeAutoAssumptions(floors,use,geometry);currentAuto=a;const values={engProjectTitle:'Terravex '+a.profile.short+' '+floors+'-Storey '+geometry+' Concept',engShape:geometry,engLengthUnit:'m',engAreaUnit:'m2',engDimA:String(a.dimA),engDimB:String(a.dimB),engFloorHeight:String(a.floorHeight),engCoverage:String(a.coverage),engFarLimit:'',engCoverageLimit:'',engHeightLimit:'',engGlazingRatio:String(a.glazing),engWaste:String(a.waste)};for(const [id,value] of Object.entries(values)){const el=$(id);if(el)el.value=value;}const summary=$('engAutoSummary');if(summary)summary.innerHTML='<b>AUTO-DESIGN ASSUMPTIONS · '+escHtml(a.profile.label.toUpperCase())+' · '+escHtml(geometry.toUpperCase())+'</b>'+autoSummaryHtml(a);const context=$('engSatelliteStatus');if(context)context.textContent=satelliteContext?.status||'SITE NOT SELECTED · GENERIC LAND ASSUMPTIONS ONLY · NO SITE-SPECIFIC SATELLITE ANALYSIS';return a;}
+
+ function calculateScenario(x){
+   const shape=x.shape||'rectangle',unit=x.lengthUnit||'m',fac=LENGTH[unit];
+   if(!fac)throw new Error('Unsupported dimension unit.');
+   const a=Number(x.dimA)*fac,b=Number(x.dimB)*fac;
+   if(!Number.isFinite(a)||a<=0||a>100000)throw new Error('Plot dimension A must be a positive, finite value.');
+   let area=0,perimeter=0,sitePoints=[];
+   if(shape==='rectangle'){
+     if(!Number.isFinite(b)||b<=0||b>100000)throw new Error('Rectangle width must be a positive, finite value.');
+     area=a*b;perimeter=2*(a+b);sitePoints=[[-a/2,-b/2],[a/2,-b/2],[a/2,b/2],[-a/2,b/2]];
+   }else if(shape==='square'){
+     area=a*a;perimeter=4*a;sitePoints=[[-a/2,-a/2],[a/2,-a/2],[a/2,a/2],[-a/2,a/2]];
+   }else if(shape==='triangle'||shape==='pentagon'||shape==='octagon'){
+     const n=shape==='triangle'?3:shape==='pentagon'?5:8;area=n*a*a/(4*Math.tan(Math.PI/n));perimeter=n*a;sitePoints=polygonPoints(n,a,shape==='octagon'?Math.PI/8:Math.PI/2);
+   }else if(shape==='circle'){
+     const radius=a/2;area=Math.PI*radius*radius;perimeter=2*Math.PI*radius;sitePoints=Array.from({length:96},(_,i)=>{const t=2*Math.PI*i/96;return [radius*Math.cos(t),radius*Math.sin(t)]});
+   }else throw new Error('Choose square, rectangle, circle, triangle, pentagon or octagon.');
+   const floors=Number(x.floors),floorHeight=Number(x.floorHeight),coverage=Number(x.coverage),glazing=Number(x.glazingRatio),waste=Number(x.waste);
+   if(!Number.isInteger(floors)||floors<1||floors>100)throw new Error('Concept storeys must be an integer from 1 to 100.');
+   const selectedProfile=ARCH_PROFILES[x.buildingUse||'residential'];if(!selectedProfile)throw new Error('Choose a supported civilian infrastructure typology.');if(selectedProfile.minFloors&&floors<selectedProfile.minFloors)throw new Error(selectedProfile.label+' requires at least '+selectedProfile.minFloors+' storeys.');
+   if(!Number.isFinite(floorHeight)||floorHeight<2||floorHeight>8)throw new Error('Floor-to-floor height must be between 2 and 8 metres.');
+   if(!Number.isFinite(coverage)||coverage<1||coverage>100)throw new Error('Target coverage must be between 1 and 100%.');
+   if(!Number.isFinite(glazing)||glazing<0||glazing>90)throw new Error('Facade glazing allowance must be between 0 and 90%.');
+   if(!Number.isFinite(waste)||waste<0||waste>30)throw new Error('Finish allowance must be between 0 and 30%.');
+   const footprint=area*coverage/100,gfa=footprint*floors,height=floors*floorHeight,far=gfa/area;
+   const farLimit=x.farLimit===''||x.farLimit==null?null:Number(x.farLimit);
+   const coverageLimit=x.coverageLimit===''||x.coverageLimit==null?null:Number(x.coverageLimit);
+   const heightLimit=x.heightLimit===''||x.heightLimit==null?null:Number(x.heightLimit);
+   for(const [v,n] of [[farLimit,'FAR'],[coverageLimit,'coverage limit'],[heightLimit,'height limit']])if(v!==null&&(!Number.isFinite(v)||v<=0))throw new Error(n+' must be blank or a positive value.');
+   const areaUnit=x.areaUnit||'m2';if(!AREA[areaUnit])throw new Error('Unsupported area unit.');
+   const latRaw=x.latitude??'',lonRaw=x.longitude??'';let latitude=null,longitude=null;if(latRaw!==''||lonRaw!==''){if(latRaw===''||lonRaw==='')throw new Error('Enter both site latitude and longitude, or leave both blank.');latitude=Number(latRaw);longitude=Number(lonRaw);if(!Number.isFinite(latitude)||!Number.isFinite(longitude)||Math.abs(latitude)>90||Math.abs(longitude)>180)throw new Error('Site coordinates must be valid decimal degrees (latitude ±90°, longitude ±180°).');}
+   const facadeGross=perimeter*Math.sqrt(coverage/100)*height;
+   const multiplier=1+waste/100;
+   const finishes=[
+     {name:'Floor finish (tile / stone / equivalent)',basis:'Gross floor area × finish allowance',qty:gfa*multiplier},
+     {name:'Ceiling finish (non-structural)',basis:'Gross floor area × finish allowance',qty:gfa*multiplier},
+     {name:'Roof waterproofing membrane',basis:'Concept footprint × finish allowance',qty:footprint*multiplier},
+     {name:'Opaque facade finish / cladding',basis:'Approx. facade envelope × (1 − glazing ratio) × allowance',qty:facadeGross*(1-glazing/100)*multiplier},
+     {name:'Glazing surface allowance',basis:'Approx. facade envelope × glazing ratio × allowance',qty:facadeGross*(glazing/100)*(1+waste/100)}
+   ];
+   const flags=[];
+   if(farLimit===null)flags.push({kind:'neutral',title:'FAR not assessed',text:'Enter the verified local FAR limit and applicable use/zone before planning review.'});
+   else flags.push(far<=farLimit?{kind:'good',title:'Within entered FAR scenario',text:'Calculated FAR '+FMT(far,2)+' versus user-entered limit '+FMT(farLimit,2)+'. This is not authority approval.'}:{kind:'bad',title:'Above entered FAR scenario',text:'Calculated FAR '+FMT(far,2)+' exceeds the user-entered limit '+FMT(farLimit,2)+'. Revise concept or verify applicable rules.'});
+   if(coverageLimit===null)flags.push({kind:'neutral',title:'Coverage limit not assessed',text:'Actual site coverage, open space and setbacks must be verified with the local authority.'});
+   else flags.push(coverage<=coverageLimit?{kind:'good',title:'Within entered coverage scenario',text:'Target coverage '+FMT(coverage,1)+'% versus entered limit '+FMT(coverageLimit,1)+'%.'}:{kind:'bad',title:'Above entered coverage scenario',text:'Target coverage '+FMT(coverage,1)+'% exceeds entered limit '+FMT(coverageLimit,1)+'%.'});
+   if(heightLimit===null)flags.push({kind:'neutral',title:'Height limit not assessed',text:'Height, aviation restrictions, fire access and local zoning have not been verified.'});
+   else flags.push(height<=heightLimit?{kind:'good',title:'Within entered height scenario',text:'Concept height '+FMT(height,2)+' m versus entered limit '+FMT(heightLimit,2)+' m.'}:{kind:'bad',title:'Above entered height scenario',text:'Concept height '+FMT(height,2)+' m exceeds entered limit '+FMT(heightLimit,2)+' m.'});
+   flags.push({kind:'warn',title:'Structural feasibility is not evaluated',text:'No wind/seismic analysis, soil capacity, foundation, fire engineering or reinforcement design is generated.'});
+   const profile=selectedProfile;
+   return {shape,unit,areaUnit,dimA:Number(x.dimA),dimB:shape==='rectangle'?Number(x.dimB):null,a,b,plotArea:area,perimeter,sitePoints,coverage,footprint,floors,floorHeight,height,gfa,far,farLimit,coverageLimit,heightLimit,glazingRatio:glazing,waste,facadeGross,finishes,flags,buildingUse:x.buildingUse||'residential',layoutStyle:['auto','central-core','linear'].includes(x.layoutStyle)?x.layoutStyle:'auto',projectTitle:String(x.projectTitle||'Civilian Concept Project').trim().slice(0,90)||'Civilian Concept Project',latitude,longitude,autoAssumptions:x.autoAssumptions||null,profile,createdAt:new Date().toISOString()};
+ }
+ function collect(){const auto=applyAutoAssumptions();return {shape:input('engShape'),lengthUnit:input('engLengthUnit'),areaUnit:input('engAreaUnit'),dimA:input('engDimA'),dimB:input('engDimB'),floors:input('engFloors'),floorHeight:input('engFloorHeight'),coverage:input('engCoverage'),farLimit:input('engFarLimit'),coverageLimit:input('engCoverageLimit'),heightLimit:input('engHeightLimit'),glazingRatio:input('engGlazingRatio'),waste:input('engWaste'),buildingUse:input('engUse'),projectTitle:input('engProjectTitle'),layoutStyle:input('engLayoutStyle')||'auto',latitude:input('engLatitude'),longitude:input('engLongitude'),autoAssumptions:auto};}
+ function areaFormat(v,unit){const d=v/AREA[unit];return FMT(d,unit==='m2'||unit==='ft2'?1:4)+' '+AREA_LABEL[unit];}
+ function set(id,value){const e=$(id);if(e)e.textContent=value;}
+ function badge(id,label,kind){const e=$(id);if(e){e.textContent=label;e.className='badge '+(kind||'');}}
+ function updateShapeInputs(){const shape=input('engGeometry')||input('engShape'),la=$('engDimALabel'),lb=$('engDimBLabel'),b=$('engDimB');if(!la||!lb||!b)return;if(shape==='circle'){la.textContent='Plot diameter';lb.textContent='Not used for circular plot';b.disabled=true;}else if(['triangle','pentagon','octagon'].includes(shape)){la.textContent='Regular polygon side';lb.textContent='Calculated from selected geometry';b.disabled=true;}else{la.textContent='Plot length';lb.textContent='Plot width';b.disabled=shape==='square';}}
+ function projectPoint(pt,z,scale,cx,cy,rot){const x=pt[0]*Math.cos(rot)-pt[1]*Math.sin(rot),y=pt[0]*Math.sin(rot)+pt[1]*Math.cos(rot);return {x:cx+x*scale,y:cy+y*scale*.48-z*scale*.42};}
+ function drawMassing(result,advance=false){const c=$('engMassCanvas');if(!c||!result)return;if(!advance&&raf){cancelAnimationFrame(raf);raf=0;}const ctx=c.getContext('2d');if(!ctx)return;const w=c.width,h=c.height;ctx.clearRect(0,0,w,h);const bg=ctx.createLinearGradient(0,0,w,h);bg.addColorStop(0,'#071522');bg.addColorStop(.55,'#0b1d31');bg.addColorStop(1,'#06111e');ctx.fillStyle=bg;ctx.fillRect(0,0,w,h);ctx.strokeStyle='rgba(79,166,208,.10)';ctx.lineWidth=1;for(let x=0;x<w;x+=55){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,h);ctx.stroke()}for(let y=0;y<h;y+=42){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(w,y);ctx.stroke()}
+   if(advance&&$('engAutoRotate')?.checked)angle=(angle+.0024)%(Math.PI*2);const render=input('engRenderMode')||'glass',maxDim=Math.max(...result.sitePoints.map(p=>Math.hypot(p[0],p[1])),1),scale=Math.min(w*.33/maxDim,h*.50/(maxDim*.96+result.height*.42)),cx=w*.49,cy=h*.70,fpScale=Math.sqrt(result.coverage/100),base=result.sitePoints.map(p=>[p[0]*fpScale,p[1]*fpScale]);
+   const ground=result.sitePoints.map(p=>projectPoint(p,0,scale,cx,cy,angle));ctx.beginPath();ground.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));ctx.closePath();ctx.fillStyle='rgba(32,104,128,.08)';ctx.fill();ctx.strokeStyle='rgba(80,190,220,.5)';ctx.setLineDash([7,5]);ctx.stroke();ctx.setLineDash([]);
+   const top=base.map(p=>projectPoint(p,result.height,scale,cx,cy,angle)),bottom=base.map(p=>projectPoint(p,0,scale,cx,cy,angle));const faces=base.map((_,i)=>({i,depth:(bottom[i].y+bottom[(i+1)%base.length].y)/2})).sort((a,b)=>a.depth-b.depth);
+   for(const f of faces){const i=f.i,j=(i+1)%base.length,p=[bottom[i],bottom[j],top[j],top[i]];ctx.beginPath();ctx.moveTo(p[0].x,p[0].y);p.slice(1).forEach(v=>ctx.lineTo(v.x,v.y));ctx.closePath();const grad=ctx.createLinearGradient(p[0].x,p[0].y,p[2].x,p[2].y);grad.addColorStop(0,render==='solid'?'#1d6680':render==='wire'?'rgba(0,0,0,0)':'rgba(57,204,228,.38)');grad.addColorStop(1,render==='solid'?'#0e304b':render==='wire'?'rgba(0,0,0,0)':'rgba(30,111,160,.18)');ctx.fillStyle=grad;ctx.fill();ctx.strokeStyle=render==='wire'?'#72d9ef':'rgba(117,219,239,.76)';ctx.lineWidth=render==='wire'?1.5:1;ctx.stroke();if(render!=='wire'){for(let k=1;k<result.floors;k++){const t=k/result.floors;const a={x:bottom[i].x+(top[i].x-bottom[i].x)*t,y:bottom[i].y+(top[i].y-bottom[i].y)*t},b={x:bottom[j].x+(top[j].x-bottom[j].x)*t,y:bottom[j].y+(top[j].y-bottom[j].y)*t};ctx.strokeStyle='rgba(181,232,242,.23)';ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke()}}}
+   ctx.beginPath();top.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));ctx.closePath();ctx.fillStyle=render==='wire'?'rgba(0,0,0,0)':'rgba(95,216,231,.24)';ctx.fill();ctx.strokeStyle='#a2f3ff';ctx.lineWidth=2;ctx.stroke();
+   ctx.fillStyle='#bce9f7';ctx.font='bold 19px system-ui';ctx.fillText(result.floors+' STOREY CONCEPT',30,42);ctx.fillStyle='#7faec4';ctx.font='12px ui-monospace,monospace';ctx.fillText(result.shape.toUpperCase()+' · '+FMT(result.height,2)+' M · '+FMT(result.gfa,0)+' M² GFA',30,66);ctx.fillText('SCHEMATIC MASSING / NOT A STRUCTURAL MODEL',30,h-24);
+   if(advance&&$('engAutoRotate')?.checked)raf=requestAnimationFrame(()=>{raf=0;drawMassing(latest||result,true);});else raf=0;
+ }
+ function escHtml(value){return String(value??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));}
+ function safetyReview(r){
+   const check=(limit,value,label)=>limit===null?{label,status:'NOT ASSESSED',kind:'neutral',detail:'No verified authority limit was entered; obtain current written planning controls.'}:value<=limit?{label,status:'WITHIN USER-ENTERED SCENARIO',kind:'good',detail:'Calculated '+FMT(value,2)+' against user-entered '+FMT(limit,2)+'. This is not an approval.'}:{label,status:'EXCEEDS USER-ENTERED SCENARIO',kind:'bad',detail:'Calculated '+FMT(value,2)+' exceeds user-entered '+FMT(limit,2)+'. Revise and independently verify.'};
+   return [
+    check(r.farLimit,r.far,'FAR / floor-area ratio'),
+    check(r.coverageLimit,r.coverage,'Site coverage'),
+    check(r.heightLimit,r.height,'Concept height (m)'),
+    {label:'Cadastral survey / boundary verification',status:'NOT VERIFIED',kind:'warn',detail:'Plot geometry and coordinates are user-provided assumptions; no legal parcel boundary is confirmed.'},
+    {label:'Site coordinates',status:r.latitude===null?'NOT PROVIDED':'EARTH VIEW CENTRE / APPROXIMATE',kind:'neutral',detail:r.latitude===null?'No project site was selected. The assumed parcel is generic and not satellite-derived.': 'Coordinates '+FMT(r.latitude,6)+', '+FMT(r.longitude,6)+' are a user-selected 3D Earth view centre for imagery context only; they are not a surveyed parcel or cadastral boundary.'},
+    {label:'Satellite / remote-sensing context',status:satelliteContext?.status||'NOT REQUESTED',kind:'neutral',detail:satelliteContext?.summary||'No project location was selected. Public satellite imagery and regional DEM can assist broad context only; they cannot determine plot boundaries, soil bearing capacity, groundwater or hidden utilities.'},
+    ...(r.floors>=31?[{label:'Tall-building specialist review',status:'HIGH-RISE CONCEPT FLAG',kind:'warn',detail:'A '+r.floors+'-storey massing scenario requires independent planning, wind, seismic, fire/life-safety, lift, evacuation, aviation and geotechnical studies. No high-rise compliance is inferred.'}]:[]),
+    {label:'Geotechnical investigation / groundwater',status:'NOT SUPPLIED',kind:'warn',detail:'Boreholes, laboratory results, groundwater level, settlement and bearing capacity are not available.'},
+    {label:'Structural wind / seismic / robustness',status:'NOT CALCULATED',kind:'warn',detail:'No structural system, load path, member sizing, reinforcement or foundation design is generated.'},
+    {label:'Fire / life safety / egress / accessibility',status:'NOT CALCULATED',kind:'warn',detail:'Fire strategy, stairs, exits, refuge, lifts and accessibility require specialist design and authority review.'},
+    {label:'Environment / flood / utilities / access',status:'SCREENING REQUIRED',kind:'neutral',detail:'Public mapping is contextual only; obtain site-specific environmental, drainage, utility and access studies.'},
+    {label:'Quantity schedule',status:'NON-STRUCTURAL FINISH ALLOWANCES ONLY',kind:'neutral',detail:'Surface-area allowances are not a complete BOQ, tender quantity or procurement schedule.'}
+   ];
+ }
+ function designProgram(r){const z=r.profile?.zones||ARCH_PROFILES.residential.zones;return z.map(x=>({name:x.name,sharePercent:x.share,indicativeAreaPerFloorM2:r.footprint*x.share/100}));}
+ function engineeringDescriptions(r){const use=r.profile?.label||r.buildingUse,description=r.profile?.description||'Civilian concept typology';const extent=r.shape==='circle'?'circular diameter '+FMT(r.dimA,1)+' m':r.shape==='rectangle'?FMT(r.dimA,1)+' × '+FMT(r.dimB,1)+' m':r.shape+' regular side '+FMT(r.dimA,1)+' m';const notes=[{title:'Architectural concept',detail:use+' · '+r.floors+' storeys · '+r.shape+' plot/footprint geometry · '+r.layoutStyle+' floor-plan arrangement · assumed '+FMT(r.footprint,0)+' m² typical floor plate · '+description},{title:'Site / civil planning',detail:'Assumed '+r.shape+' parcel with overall extents '+FMT(r.a,1)+' × '+FMT(r.b,1)+' m (shape dimension: '+extent+') · land '+FMT(r.plotArea,0)+' m² · site coverage '+FMT(r.coverage,0)+'%. Verify access, drainage, fire tender access, utilities, setbacks and local land-use controls.'},{title:'Functional zoning',detail:designProgram(r).map(x=>x.name+' '+x.sharePercent+'% (~'+FMT(x.indicativeAreaPerFloorM2,0)+' m²/floor)').join('; ')+'. This is an indicative program diagram, not a room-by-room fit-out or egress design.'},{title:'Eco-design strategies',detail:r.buildingUse==='ecofriendly'?'Concept measures: orientation and daylight review, passive shading, cross-ventilation feasibility, rainwater harvesting, green-roof allowance and low-impact finish selection. No energy/carbon certification or performance model is generated.':'Sustainability strategy can be added by a project architect; no embodied-carbon or operational-energy claim is made.'},{title:'Structural / geotechnical',detail:'Not calculated. A licensed team must establish site geology, boreholes, groundwater, seismic/wind actions, structural system, robustness, foundations and settlement.'},{title:'MEP / fire / life safety',detail:'Not calculated. Specialist design is required for vertical transportation, exits, stairs, refuge, lifts, fire protection, water, power, ventilation, drainage, accessibility and emergency operation.'},{title:'Materials',detail:'Only approximate non-structural floor, ceiling, roof membrane, facade/cladding and glazing surface allowances are listed. Structural concrete, steel and reinforcement are not estimated.'}];if(r.buildingUse==='civilprotection')notes.splice(1,0,{title:'Civil protection scope',detail:'Public emergency coordination, community shelter, first-aid/clinic support, training, relief storage and utility resilience only. Military base, weapons, force-protection and combat-operational layouts are excluded.'});return notes;}
+
+ function reportData(r){
+   const areaUnits={m2:r.plotArea,ft2:r.plotArea/0.09290304,acre:r.plotArea/4046.8564224,ha:r.plotArea/10000,decimal:r.plotArea/40.468564224,km2:r.plotArea/1000000};
+   return {application:'TERRAVEX APEX Engineering Studio',reportType:'Civilian concept-stage feasibility report',classification:'PRELIMINARY CONCEPT ONLY — NOT FOR CONSTRUCTION, TENDER OR PERMIT APPROVAL',projectTitle:r.projectTitle,createdAt:r.createdAt,buildingUse:r.buildingUse,siteCoordinates:r.latitude===null?null:{latitude:r.latitude,longitude:r.longitude,source:'User-selected current 3D Earth camera centre; approximate and not survey-verified'},geometry:r.shape,layoutStyle:r.layoutStyle,dimensions:{unit:r.unit,a:r.dimA,b:r.dimB,side:['triangle','pentagon','octagon','square'].includes(r.shape)?r.dimA:null,diameter:r.shape==='circle'?r.dimA:null},storeys:r.floors,floorToFloorM:r.floorHeight,totalConceptHeightM:r.height,plotAreaM2:r.plotArea,plotAreaConversions:areaUnits,perimeterM:r.perimeter,siteCoveragePercent:r.coverage,footprintM2:r.footprint,grossFloorAreaM2:r.gfa,far:r.far,enteredLimits:{far:r.farLimit,coveragePercent:r.coverageLimit,heightM:r.heightLimit},facade:{grossEnvelopeApproxM2:r.facadeGross,glazingAllowancePercent:r.glazingRatio},finishAllowancePercent:r.waste,finishAllowances:r.finishes,safetyReview:safetyReview(r),autoAssumptions:r.autoAssumptions,designProgram:designProgram(r),engineeringDescriptions:engineeringDescriptions(r),satelliteContext:satelliteContext?{...satelliteContext}:null,assumptions:['The user supplied storey count, civilian infrastructure typology and plot geometry; all dimensions and planning values are Terravex heuristics.','A '+r.shape+' conceptual parcel is sized from an assumed typical floor plate and floor-tier coverage ratio. It is not a legal lot, surveyed boundary or confirmed available land.','Typical floor plate, selected geometry, floor-to-floor height, glazing allowance and non-structural finish wastage are assumed from a generic building archetype, not derived from local approvals.','Gross floor area is estimated as typical floor plate × storeys; no void, lift, stair, core deduction, balcony, refuge, parking, setback or irregular floor plate adjustment is applied.','Satellite context is queried only after the user explicitly selects the current 3D Earth camera centre. Public imagery and 30m/90m regional DEM do not establish parcel boundaries or site engineering conditions.','Finish allowances are preliminary non-structural surface areas only; they are not a BOQ or procurement schedule.','No cadastral, zoning/FAR, geotechnical, groundwater, structural, fire, utility or authority approval data has been verified.'],professionalReviewRequired:['Licensed architect: layout, occupancy, accessibility, egress and planning compliance.','Licensed geotechnical engineer: subsurface investigation, groundwater and foundation recommendations.','Licensed structural engineer: wind, seismic, load paths, drift, robustness and structural detailing.','Fire and life-safety specialist: fire strategy, exits, stairs, refuge and emergency access.','MEP and civil engineers: utilities, drainage, water, power, ventilation and site access.'],excluded:['Reinforcement / rebar schedules and detailing','Beam, column, slab, foundation, pile or connection design','Structural concrete, steel and construction-ready quantities','Military, naval combat, weapons or nuclear facility design']};
+ }
+ function renderReport(r,error=''){
+   const k=$('engReportKpis'),s=$('engReportSafety'),m=$('engReportMaterials'),a=$('engReportAssumptions'),program=$('engReportProgram');
+   if(!r){badge('engReportBadge','REPORT NOT AVAILABLE','warn');set('engReportTime','Calculation blocked');set('engSafetySummary','INPUT ERROR');if(k)k.innerHTML='<div class="eng-report-placeholder eng-report-error">No valid report is available. '+escHtml(error||'Correct the inputs and calculate again.')+'</div>';if(s)s.innerHTML='<div class="eng-report-placeholder">Safety review is unavailable until the inputs pass validation.</div>';if(m)m.innerHTML='<tr><td colspan="3">No quantity schedule generated.</td></tr>';if(a)a.innerHTML='<b>CALCULATION BASIS</b><span>Correct invalid input before downloading a new design or report. Earlier successful results are not reused.</span>';if(program)program.innerHTML='<b>ENGINEERING DESCRIPTION UNAVAILABLE</b><span>No prior calculation is retained. Correct the storey count or civilian building type and calculate again.</span>';return;}
+   const d=reportData(r),unit=AREA_LABEL[r.areaUnit]||'m²',areaDisplay=areaFormat(r.plotArea,r.areaUnit);
+   if(k)k.innerHTML=[['PLOT AREA',areaDisplay,FMT(r.plotArea,2)+' m² SI'],['FOOTPRINT',areaFormat(r.footprint,r.areaUnit),FMT(r.coverage,1)+'% target coverage'],['GROSS FLOOR AREA',areaFormat(r.gfa,r.areaUnit),r.floors+' conceptual storeys'],['TOTAL HEIGHT',FMT(r.height,2)+' m',FMT(r.floorHeight,2)+' m / floor'],['FAR SCENARIO',FMT(r.far,3),r.farLimit===null?'No authority limit entered':'Entered limit: '+FMT(r.farLimit,2)],['PERIMETER',FMT(r.perimeter,2)+' m','Idealized plot geometry']].map(x=>'<div class="eng-report-kpi"><small>'+escHtml(x[0])+'</small><b>'+escHtml(x[1])+'</b><span>'+escHtml(x[2])+'</span></div>').join('');
+   const reviews=d.safetyReview;if(s)s.innerHTML=reviews.map(x=>'<div class="eng-report-safety-row '+x.kind+'"><div><b>'+escHtml(x.label)+'</b><span>'+escHtml(x.detail)+'</span></div><em>'+escHtml(x.status)+'</em></div>').join('');
+   if(m)m.innerHTML=r.finishes.map(x=>'<tr><td>'+escHtml(x.name)+'</td><td>'+escHtml(FMT(x.qty,2)+' m²')+'</td><td>'+escHtml(x.basis)+'</td></tr>').join('');
+   if(a)a.innerHTML='<b>AUTO-DESIGN BASIS & ASSUMPTIONS</b><span>'+escHtml('Project: '+d.projectTitle+' · '+r.shape.toUpperCase()+' parcel assumed · '+(r.shape==='circle'?'diameter '+FMT(r.dimA,1)+' m':r.shape==='rectangle'?FMT(r.dimA,1)+' × '+FMT(r.dimB,1)+' m':'side '+FMT(r.dimA,1)+' m')+' · '+r.floors+' storeys · '+r.layoutStyle+' arrangement · '+FMT(r.coverage,1)+'% assumed coverage · '+FMT(r.floorHeight,2)+' m floor-to-floor.')+'</span><span>'+escHtml('Land conversions: '+FMT(d.plotAreaConversions.m2,2)+' m² · '+FMT(d.plotAreaConversions.ft2,2)+' ft² · '+FMT(d.plotAreaConversions.acre,4)+' acre · '+FMT(d.plotAreaConversions.ha,4)+' ha · '+FMT(d.plotAreaConversions.decimal,2)+' decimal · '+FMT(d.plotAreaConversions.km2,6)+' km². Site context: '+(satelliteContext?.summary||'not selected; no site-specific satellite data used')+'.')+'</span><span>'+escHtml(d.assumptions.join(' '))+'</span>';
+   if(program){const desc=engineeringDescriptions(r);program.innerHTML='<b>ENGINEERING DESCRIPTION & DESIGN BASIS</b>'+desc.map(x=>'<div class="eng-program-row"><strong>'+escHtml(x.title)+'</strong><span>'+escHtml(x.detail)+'</span></div>').join('')+'<div class="eng-program-zones">'+designProgram(r).map(x=>'<span><small>'+escHtml(x.name)+'</small><b>'+FMT(x.sharePercent,0)+'% · '+FMT(x.indicativeAreaPerFloorM2,0)+' m² / floor</b></span>').join('')+'</div>'+(satelliteContext?.previewUrl?'<div class="eng-program-note">Satellite preview: '+escHtml(satelliteContext.previewUrl)+'</div>':'');}
+   const hasBad=reviews.some(x=>x.kind==='bad'),badgeText=hasBad?'USER-ENTERED LIMIT EXCEEDED':'PRELIMINARY / REVIEW REQUIRED';badge('engReportBadge',badgeText,hasBad?'warn':'sim');set('engReportTime','Generated '+new Date(r.createdAt).toLocaleString());set('engSafetySummary',reviews.filter(x=>x.kind==='bad').length+' LIMIT EXCEEDANCE(S) · '+reviews.filter(x=>x.kind==='warn').length+' PROFESSIONAL CHECKS OPEN');
+ }
+ function polygonArea(points){let a=0;for(let i=0;i<points.length;i++){const p=points[i],q=points[(i+1)%points.length];a+=p[0]*q[1]-q[0]*p[1];}return Math.abs(a/2);}
+ function clipPolygonAxis(points,axis,bound,keepGreater){if(!points.length)return[];const out=[],inside=p=>keepGreater?p[axis]>=bound-1e-8:p[axis]<=bound+1e-8;for(let i=0;i<points.length;i++){const a=points[i],b=points[(i+1)%points.length],ia=inside(a),ib=inside(b);if(ia&&ib)out.push(b);else if(ia&&!ib||!ia&&ib){const den=b[axis]-a[axis],t=Math.abs(den)<1e-12?0:(bound-a[axis])/den,hit=[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t];out.push(hit);if(!ia&&ib)out.push(b);}}return out;}
+ function clipPolygonBox(points,x0,x1,y0,y1){let p=clipPolygonAxis(points,0,x0,true);p=clipPolygonAxis(p,0,x1,false);p=clipPolygonAxis(p,1,y0,true);p=clipPolygonAxis(p,1,y1,false);return p.length>=3?p:[];}
+ function polygonCentroid(points){if(!points.length)return[0,0];let a=0,cx=0,cy=0;for(let i=0;i<points.length;i++){const p=points[i],q=points[(i+1)%points.length],cross=p[0]*q[1]-q[0]*p[1];a+=cross;cx+=(p[0]+q[0])*cross;cy+=(p[1]+q[1])*cross;}if(Math.abs(a)<1e-8)return[points.reduce((v,p)=>v+p[0],0)/points.length,points.reduce((v,p)=>v+p[1],0)/points.length];return[cx/(3*a),cy/(3*a)];}
+ function xCutForArea(poly,minX,maxX,target){const total=polygonArea(poly);let lo=minX,hi=maxX;for(let i=0;i<48;i++){const mid=(lo+hi)/2,area=polygonArea(clipPolygonBox(poly,minX,mid,-1e9,1e9));if(area<target)lo=mid;else hi=mid;}return(lo+hi)/2;}
+ function yCutForArea(poly,minY,maxY,target){const total=polygonArea(poly);let lo=minY,hi=maxY;for(let i=0;i<48;i++){const mid=(lo+hi)/2,area=polygonArea(clipPolygonBox(poly,-1e9,1e9,minY,mid));if(area<target)lo=mid;else hi=mid;}return(lo+hi)/2;}
+ /* v46 geometry-clipped zoning keeps every generated functional zone inside the selected polygon footprint. */
+ function getPlanLayout(r){
+  const sitePoints=r.sitePoints,minX=Math.min(...sitePoints.map(p=>p[0])),maxX=Math.max(...sitePoints.map(p=>p[0])),minY=Math.min(...sitePoints.map(p=>p[1])),maxY=Math.max(...sitePoints.map(p=>p[1]));
+  const plotW=Math.max(1,maxX-minX),plotH=Math.max(1,maxY-minY),scale=Math.sqrt(r.coverage/100),footprintPoints=sitePoints.map(p=>[p[0]*scale,p[1]*scale]);
+  const fMinX=Math.min(...footprintPoints.map(p=>p[0])),fMaxX=Math.max(...footprintPoints.map(p=>p[0])),fMinY=Math.min(...footprintPoints.map(p=>p[1])),fMaxY=Math.max(...footprintPoints.map(p=>p[1]));
+  const p=r.profile||ARCH_PROFILES.residential,raw=(p.zones||ARCH_PROFILES.residential.zones).slice(0,3),style=r.layoutStyle||'auto',zones=[];
+  if(style==='linear'){
+   let y0=fMinY;raw.forEach((z,i)=>{const next=i===raw.length-1?fMaxY:yCutForArea(footprintPoints,fMinY,fMaxY,polygonArea(footprintPoints)*raw.slice(0,i+1).reduce((v,x)=>v+x.share,0)/raw.reduce((v,x)=>v+x.share,0));const pts=clipPolygonBox(footprintPoints,fMinX-1,fMaxX+1,y0,next);if(pts.length>=3)zones.push({points:pts,label:z.name,area:polygonArea(pts),centroid:polygonCentroid(pts),role:(z.name.toLowerCase().includes('core')||z.name.toLowerCase().includes('service'))?'CORE':'ZONE'});y0=next;});
+  }else{
+   let x0=fMinX;const order=style==='central-core'?[raw[0],raw[2],raw[1]]:raw;order.forEach((z,i)=>{const next=i===order.length-1?fMaxX:xCutForArea(footprintPoints,fMinX,fMaxX,polygonArea(footprintPoints)*order.slice(0,i+1).reduce((v,x)=>v+x.share,0)/order.reduce((v,x)=>v+x.share,0));const pts=clipPolygonBox(footprintPoints,x0,next,fMinY-1,fMaxY+1);if(pts.length>=3)zones.push({points:pts,label:z.name,area:polygonArea(pts),centroid:polygonCentroid(pts),role:z.name.toLowerCase().includes('core')||z.name.toLowerCase().includes('service')?'CORE':'ZONE'});x0=next;});
+  }
+  const midY=(fMinY+fMaxY)/2,intersections=[];for(let i=0;i<footprintPoints.length;i++){const a=footprintPoints[i],b=footprintPoints[(i+1)%footprintPoints.length];if((a[1]<=midY&&b[1]>=midY)||(b[1]<=midY&&a[1]>=midY)){if(Math.abs(b[1]-a[1])>1e-9){const t=(midY-a[1])/(b[1]-a[1]);intersections.push(a[0]+t*(b[0]-a[0]));}}}intersections.sort((a,b)=>a-b);const corridors=intersections.length>=2?[[[intersections[0],midY],[intersections[intersections.length-1],midY]]]:[];
+  const w=fMaxX-fMinX,h=fMaxY-fMinY;return {minX,maxX,minY,maxY,plotW,plotH,sitePoints,footprintPoints,fMinX,fMaxX,fMinY,fMaxY,x:fMinX,y:fMinY,w,h,zones,corridors,profile:p,style};
+ }
+ function drawFloorPlan(r){
+  const c=$('engPlanCanvas');if(!c||!r)return;const ctx=c.getContext('2d');if(!ctx)return;const W=c.width,H=c.height,L=getPlanLayout(r);ctx.clearRect(0,0,W,H);ctx.fillStyle='#f4f8fb';ctx.fillRect(0,0,W,H);
+  ctx.strokeStyle='#dbe6ec';ctx.lineWidth=1;for(let x=35;x<W;x+=32){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke()}for(let y=20;y<H;y+=32){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke()}
+  const archFont=window.TERRAVEX_ARCHITECTURE_FORM?.getTypography?.()?.canvasFamily||'system-ui';ctx.fillStyle='#173e55';ctx.font='bold 21px '+archFont;ctx.fillText('TERRAVEX · LIVE 2D ARCHITECTURAL CONCEPT PLAN',34,38);ctx.fillStyle='#587283';ctx.font='12px '+archFont;ctx.fillText(r.profile.label.toUpperCase()+' · '+r.floors+' STOREYS · '+r.shape.toUpperCase()+' · '+L.style.toUpperCase()+' · NOT FOR CONSTRUCTION',34,61);
+  const margin=110,scale=Math.min((W-2*margin)/Math.max(L.plotW,1),(H-205)/Math.max(L.plotH,1)),ox=(W-L.plotW*scale)/2,px=x=>ox+(x-L.minX)*scale,py=y=>H-82-(y-L.minY)*scale;
+  const path=(pts)=>{ctx.beginPath();pts.forEach((p,i)=>i?ctx.lineTo(px(p[0]),py(p[1])):ctx.moveTo(px(p[0]),py(p[1])));ctx.closePath();};
+  path(L.sitePoints);ctx.save();ctx.strokeStyle='#d18b3e';ctx.lineWidth=3;ctx.setLineDash([10,7]);ctx.stroke();ctx.restore();
+  path(L.footprintPoints);ctx.fillStyle='#e4f2f5';ctx.fill();ctx.strokeStyle='#147a91';ctx.lineWidth=4;ctx.stroke();
+  const colors=['#b9e2eb','#d4e8d9','#d7d4f0'];L.zones.forEach((z,i)=>{path(z.points);ctx.fillStyle=colors[i%colors.length];ctx.fill();ctx.strokeStyle=z.role==='CORE'?'#8c69a8':'#55798d';ctx.lineWidth=z.role==='CORE'?3:2;ctx.stroke();const [cx,cy]=z.centroid,lines=[];let line='';ctx.font='bold 11px '+archFont;z.label.split(' ').forEach(word=>{const next=(line+' '+word).trim();if(ctx.measureText(next).width>Math.max(60,scale*Math.sqrt(z.area)*.72)&&line){lines.push(line);line=word}else line=next;});if(line)lines.push(line);const areaText=FMT(z.area,0)+' m²';const lh=14,start=py(cy)-(Math.min(lines.length,3)*lh+12)/2;ctx.fillStyle='#18384b';lines.slice(0,3).forEach((ln,j)=>{const tw=ctx.measureText(ln).width;ctx.fillText(ln,px(cx)-tw/2,start+j*lh)});ctx.font='10px ui-monospace,monospace';const tw=ctx.measureText(areaText).width;ctx.fillText(areaText,px(cx)-tw/2,start+Math.min(lines.length,3)*lh+2);});
+  ctx.strokeStyle='#1b778d';ctx.lineWidth=3;ctx.setLineDash([8,6]);L.corridors.forEach(pair=>{ctx.beginPath();ctx.moveTo(px(pair[0][0]),py(pair[0][1]));ctx.lineTo(px(pair[1][0]),py(pair[1][1]));ctx.stroke()});ctx.setLineDash([]);
+  ctx.fillStyle='#365d71';ctx.font='bold 12px ui-monospace,monospace';ctx.fillText('N ↑',W-76,105);ctx.fillStyle='#6c7f8b';ctx.font='11px system-ui';ctx.fillText('Dashed = assumed parcel · solid outline = building footprint · coloured polygons = typology-specific zones.',34,H-44);ctx.fillText('AutoCAD export: legacy R12 / AC1009 DXF · AutoCAD 2007 compatible · drawing units: metres.',34,H-24);
+  set('engPlanUse',r.profile.label.toUpperCase()+' · '+r.floors+' STOREYS');set('engPlanDimensions',r.shape.toUpperCase()+' · '+L.style.toUpperCase()+' · '+FMT(r.footprint,0)+' M² FOOTPRINT');set('engPlanStatus','LIVE REDRAW · '+r.shape.toUpperCase()+' / '+r.buildingUse.toUpperCase());
+ }
+ function buildPlanSvg(r){
+  const archFont=window.TERRAVEX_ARCHITECTURE_FORM?.getTypography?.()?.canvasFamily||'Arial, sans-serif';
+  const L=getPlanLayout(r),W=1100,H=820,pad=100,scale=Math.min((W-2*pad)/L.plotW,(H-210)/L.plotH),ox=(W-L.plotW*scale)/2,px=x=>ox+(x-L.minX)*scale,py=y=>H-100-(y-L.minY)*scale;
+  const poly=pts=>pts.map(p=>px(p[0]).toFixed(2)+','+py(p[1]).toFixed(2)).join(' ');let zones='';const fills=['#c4e8ef','#dcecdf','#dcd9f4'];L.zones.forEach((z,i)=>{const [cx,cy]=z.centroid;zones+='<polygon points="'+poly(z.points)+'" fill="'+fills[i%fills.length]+'" stroke="'+(z.role==='CORE'?'#8c69a8':'#55798d')+'" stroke-width="2"/><text x="'+px(cx)+'" y="'+py(cy)+'" text-anchor="middle" dominant-baseline="middle" font-family="'+escHtml(archFont)+'" font-size="12" fill="#173b4f">'+escHtml(z.label)+' · '+FMT(z.area,0)+' m2</text>';});
+  const corridor=L.corridors.map(pair=>'<line x1="'+px(pair[0][0])+'" y1="'+py(pair[0][1])+'" x2="'+px(pair[1][0])+'" y2="'+py(pair[1][1])+'" stroke="#147a91" stroke-width="3" stroke-dasharray="8 6"/>').join('');
+  return '<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="820" viewBox="0 0 1100 820"><rect width="100%" height="100%" fill="#f5f9fb"/><text x="46" y="48" font-family="'+escHtml(archFont)+'" font-size="24" font-weight="bold" fill="#123b52">TERRAVEX · LIVE 2D CONCEPT FLOOR PLAN</text><text x="46" y="76" font-family="'+escHtml(archFont)+'" font-size="13" fill="#526b7b">'+escHtml(r.profile.label)+' · '+r.floors+' storeys · '+escHtml(r.shape)+' geometry · '+escHtml(L.style)+' layout · AutoCAD 2007 compatible · NOT FOR CONSTRUCTION</text><polygon points="'+poly(L.sitePoints)+'" fill="none" stroke="#cf8a3e" stroke-width="3" stroke-dasharray="10 7"/><polygon points="'+poly(L.footprintPoints)+'" fill="#eaf2f5" stroke="#147a91" stroke-width="4"/>'+zones+corridor+'<text x="46" y="770" font-family="'+escHtml(archFont)+'" font-size="13" fill="#5e7584">Dashed polygon = assumed parcel; solid polygon = assumed footprint. Zones are clipped to the selected footprint geometry.</text><text x="46" y="792" font-family="'+escHtml(archFont)+'" font-size="12" fill="#5e7584">Schematic concept only: not a room schedule, egress design, permit or construction drawing.</text></svg>';
+ }
+
+ function dxfSafeText(s){return String(s||'').normalize('NFKD').replace(/[^\x20-\x7E]/g,' ').replace(/[\r\n]+/g,' ').replace(/[^A-Za-z0-9 _.,()/%:+-]/g,'').slice(0,150);}
+ function dxfPolyline2d(points,layer,closed=true){let out='0\nPOLYLINE\n8\n'+layer+'\n66\n1\n70\n'+(closed?1:0)+'\n10\n0\n20\n0\n30\n0\n';for(const pt of points)out+='0\nVERTEX\n8\n'+layer+'\n10\n'+pstr(pt[0])+'\n20\n'+pstr(pt[1])+'\n30\n0\n70\n0\n';return out+'0\nSEQEND\n8\n'+layer+'\n';}
+ function dxfLine2d(a,b,layer){return '0\nLINE\n8\n'+layer+'\n10\n'+pstr(a[0])+'\n20\n'+pstr(a[1])+'\n30\n0\n11\n'+pstr(b[0])+'\n21\n'+pstr(b[1])+'\n31\n0\n';}
+ function dxfText2d(text,x,y,height,layer='TEXT'){const st=window.TERRAVEX_ARCHITECTURE_FORM?.getTypography?.()?.id||'STANDARD_TXT';return '0\nTEXT\n8\n'+layer+'\n7\n'+st+'\n10\n'+pstr(x)+'\n20\n'+pstr(y)+'\n30\n0\n40\n'+pstr(height)+'\n1\n'+dxfSafeText(text)+'\n';}
+ function dxfR12Header(minX,minY,maxX,maxY){const st=window.TERRAVEX_ARCHITECTURE_FORM?.getTypography?.()?.id||'STANDARD_TXT';return '0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1009\n9\n$DWGCODEPAGE\n3\nANSI_1252\n9\n$INSBASE\n10\n0\n20\n0\n30\n0\n9\n$EXTMIN\n10\n'+pstr(minX)+'\n20\n'+pstr(minY)+'\n30\n0\n9\n$EXTMAX\n10\n'+pstr(maxX)+'\n20\n'+pstr(maxY)+'\n30\n0\n9\n$LUNITS\n70\n2\n9\n$LUPREC\n70\n4\n9\n$TEXTSTYLE\n7\n'+st+'\n9\n$CLAYER\n8\n0\n9\n$CELTYPE\n6\nCONTINUOUS\n0\nENDSEC\n';}
+ function dxfR12LayerTable(layers){let out='0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nVPORT\n70\n1\n0\nVPORT\n2\n*Active\n70\n0\n10\n0\n20\n0\n11\n1\n21\n1\n12\n0\n22\n0\n13\n0\n23\n0\n14\n0.5\n24\n0.5\n15\n0.5\n25\n0.5\n16\n0\n26\n0\n36\n1\n17\n0\n27\n0\n37\n0\n40\n1000\n41\n1.33\n42\n50\n43\n0\n44\n0\n50\n0\n51\n0\n71\n0\n72\n1000\n73\n1\n74\n3\n75\n0\n76\n0\n77\n0\n78\n0\n0\nENDTAB\n0\nTABLE\n2\nLTYPE\n70\n1\n0\nLTYPE\n2\nCONTINUOUS\n70\n0\n3\nSolid line\n72\n65\n73\n0\n40\n0.0\n0\nENDTAB\n0\nTABLE\n2\nLAYER\n70\n'+layers.length+'\n';for(const [name,color] of layers)out+='0\nLAYER\n2\n'+name+'\n70\n0\n62\n'+color+'\n6\nCONTINUOUS\n';out+='0\nENDTAB\n0\nTABLE\n2\nSTYLE\n70\n4\n';const styles=[['TECH_SIMPLEX','simplex.shx'],['ARCH_ROMAN','romans.shx'],['STANDARD_TXT','txt.shx'],['MONO_TECH','txt.shx']];for(const [name,font] of styles)out+='0\nSTYLE\n2\n'+name+'\n70\n0\n40\n0.0\n41\n1.0\n50\n0.0\n71\n0\n42\n2.5\n3\n'+font+'\n4\n\n';out+='0\nENDTAB\n0\nENDSEC\n';return out;}
+ function dxfR12Blocks(){return '0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\n$Model_Space\n70\n0\n10\n0\n20\n0\n30\n0\n3\n$Model_Space\n1\n\n0\nENDBLK\n8\n0\n0\nBLOCK\n8\n0\n2\n$Paper_Space\n70\n0\n10\n0\n20\n0\n30\n0\n3\n$Paper_Space\n1\n\n0\nENDBLK\n8\n0\n0\nENDSEC\n';}
+ function buildPlanDxf(r){
+  const L=getPlanLayout(r),layers=[['0',7],['ASSUMED_SITE',8],['FOOTPRINT',4],['ZONE_A',3],['ZONE_B',5],['CORE',6],['CIRCULATION',4],['DIMENSIONS',7],['TEXT',7],['NOTES',1]],minX=L.minX-8,minY=L.minY-10,maxX=L.maxX+12,maxY=L.maxY+10;let out=dxfR12Header(minX,minY,maxX,maxY)+dxfR12LayerTable(layers)+dxfR12Blocks()+'0\nSECTION\n2\nENTITIES\n';
+  out+=dxfPolyline2d(L.sitePoints,'ASSUMED_SITE')+dxfPolyline2d(L.footprintPoints,'FOOTPRINT');
+  L.zones.forEach((z,i)=>{const layer=z.role==='CORE'?'CORE':i===0?'ZONE_A':'ZONE_B';out+=dxfPolyline2d(z.points,layer)+dxfText2d(z.label,z.centroid[0],z.centroid[1],Math.max(.65,Math.min(1.2,L.w*.018)),'TEXT');});
+  for(const pair of L.corridors)out+=dxfLine2d(pair[0],pair[1],'CIRCULATION');
+  const dimY=L.minY-3,dimX=L.minX-3;out+=dxfLine2d([L.minX,dimY],[L.maxX,dimY],'DIMENSIONS')+dxfLine2d([dimX,L.minY],[dimX,L.maxY],'DIMENSIONS');out+=dxfText2d('ASSUMED '+r.shape.toUpperCase()+' PARCEL '+FMT(L.plotW,2)+' x '+FMT(L.plotH,2)+' m',(L.minX+L.maxX)/2-4,dimY-1.4,1,'DIMENSIONS');out+=dxfText2d('FOOTPRINT '+FMT(r.footprint,2)+' m2 · '+FMT(r.coverage,1)+'% COVERAGE',L.minX,L.minY-5,1,'DIMENSIONS');out+=dxfText2d('N',L.maxX+2,L.maxY-1,1.8,'TEXT');out+=dxfLine2d([L.maxX+2,L.maxY-5],[L.maxX+2,L.maxY-1.8],'DIMENSIONS');out+=dxfText2d('TERRAVEX '+r.floors+' STOREY '+r.profile.short.toUpperCase()+' '+r.shape.toUpperCase()+' CONCEPT',L.minX,L.maxY+6,1.4,'NOTES');out+=dxfText2d('AUTOCAD 2007 COMPATIBLE R12 / AC1009 · DRAWING UNITS ARE METRES',L.minX,L.maxY+4,1,'NOTES');out+=dxfText2d('NOT FOR CONSTRUCTION · VERIFY SURVEY, ZONING, FIRE, EGRESS, STRUCTURAL AND GEOTECHNICAL DESIGN',L.minX,L.minY-7,.8,'NOTES');out+='0\nENDSEC\n0\nEOF\n';return out;
+ }
+
+ function buildSvg(r){return buildPlanSvg(r);}
+ function buildHtmlReport(r){
+   const d=reportData(r),rows=d.finishAllowances.map(x=>`<tr><td>${escHtml(x.name)}</td><td>${escHtml(x.basis)}</td><td>${FMT(x.qty,2)} m²</td></tr>`).join(''),checks=d.safetyReview.map(x=>`<tr><td>${escHtml(x.label)}</td><td><b>${escHtml(x.status)}</b></td><td>${escHtml(x.detail)}</td></tr>`).join(''),ass=d.assumptions.map(x=>'<li>'+escHtml(x)+'</li>').join(''),refs=['Bangladesh Building Regulatory Authority Act 2026: https://bdlaws.minlaw.gov.bd/act-print-1695.html','BNBC 2020 official gazette: https://www.dpp.gov.bd/bgpress/index.php/document/get_extraordinary/39201','RAJUK planning portal: https://masterplan.rajuk.gov.bd/portal','Copernicus DEM (30 m / 90 m products): https://dataspace.copernicus.eu/explore-data/data-collections/copernicus-contributing-missions/collections-description/COP-DEM','Sentinel-2 resolution guide: https://documentation.dataspace.copernicus.eu/Data/SentinelMissions/Sentinel2.html','ISRIC SoilGrids: https://isric.org/explore/soilgrids','ThinkHazard: https://thinkhazard.org/'];
+   return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TERRAVEX Engineering Concept Report</title><style>body{font:14px/1.55 '+(window.TERRAVEX_ARCHITECTURE_FORM?.getTypography?.()?.cssFamily||'Arial, sans-serif')+';color:#162e3d;max-width:1100px;margin:32px auto;padding:0 22px}header{border-bottom:3px solid #246a83;padding-bottom:14px}h1,h2{color:#123e54}h2{margin-top:30px}.warning{background:#fff3df;border:1px solid #ddad61;padding:14px;border-radius:8px}table{width:100%;border-collapse:collapse;margin:12px 0}th,td{text-align:left;border-bottom:1px solid #cfdae0;padding:9px;vertical-align:top}th{background:#edf4f7}.kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.kpis div{padding:12px;background:#eef5f8;border-radius:8px}.kpis b{display:block;font-size:18px;color:#14556c}.actions{position:sticky;top:0;background:white;padding:12px 0;border-bottom:1px solid #ccc}button{padding:10px 16px;border:0;border-radius:6px;background:#12647b;color:white;font-weight:bold;cursor:pointer}@media print{.actions{display:none}body{margin:0;max-width:none}.warning{break-inside:avoid}table{break-inside:auto}tr{break-inside:avoid}}</style><div class="actions"><button onclick="window.print()">Print / Save as PDF</button></div><header><h1>TERRAVEX APEX · Engineering Studio</h1><h2>${escHtml(d.projectTitle)}</h2><p>Generated: ${escHtml(new Date().toLocaleString())}</p><p><b>${escHtml(d.classification)}</b></p></header><div class="warning"><b>ENGINEERING SAFETY NOTICE</b><p>This is a concept-stage planning and non-structural finish allowance report. It is not a construction drawing, permit, tender BOQ, structural safety assessment or professional certification. Do not build from this report.</p></div><h2>1. Project and site summary</h2><div class="kpis"><div>Plot area<b>${FMT(r.plotArea,2)} m²</b></div><div>Footprint<b>${FMT(r.footprint,2)} m²</b></div><div>Gross floor area<b>${FMT(r.gfa,2)} m²</b></div><div>Storeys<b>${r.floors}</b></div><div>Concept height<b>${FMT(r.height,2)} m</b></div><div>FAR scenario<b>${FMT(r.far,3)}</b></div></div><p>Site coordinates: ${d.siteCoordinates?escHtml(FMT(d.siteCoordinates.latitude,6)+', '+FMT(d.siteCoordinates.longitude,6)+' (user-selected 3D Earth view centre; unverified)'):'Not provided'}.</p><h2>2. Satellite / geospatial context</h2><p>${escHtml(d.satelliteContext?.summary||'No satellite metadata query was requested. The assumed parcel is generic and is not derived from satellite measurement.')}</p><p>Catalogue: ${escHtml(d.satelliteContext?.collection||'not queried')} · scene records: ${d.satelliteContext?.sceneCount??'—'} · latest acquisition: ${escHtml(d.satelliteContext?.latestAcquisition||'not available')} · retrieved: ${escHtml(d.satelliteContext?.receivedAt||'not available')}.</p><p>Remote sensing does not establish legal parcel boundaries, terrain survey levels, soil bearing capacity, groundwater, buried utilities or foundation conditions.</p><p>Use: ${escHtml(r.buildingUse)} · Geometry: ${escHtml(r.shape)} · Dimensions: ${FMT(r.dimA,2)} ${escHtml(r.unit)}${r.dimB?' × '+FMT(r.dimB,2)+' '+escHtml(r.unit):''} · Coverage: ${FMT(r.coverage,1)}% · Floor-to-floor: ${FMT(r.floorHeight,2)} m · Finish allowance: ${FMT(r.waste,1)}%.</p><h2>3. Area conversion</h2><table><thead><tr><th>Unit</th><th>Area</th></tr></thead><tbody>${Object.entries(d.plotAreaConversions).map(([u,v])=>`<tr><td>${escHtml(u)}</td><td>${FMT(v,5)}</td></tr>`).join('')}</tbody></table><h2>4. Preliminary finish allowance schedule</h2><table><thead><tr><th>Item</th><th>Basis</th><th>Quantity</th></tr></thead><tbody>${rows}</tbody></table><p>These are preliminary non-structural surface areas only. Excludes structural concrete, reinforcement, structural steel, foundations, beams, columns, MEP, fire systems, stairs/core deductions and procurement wastage optimisation.</p><h2>5. Safety and approval review</h2><table><thead><tr><th>Review area</th><th>Status</th><th>Detail</th></tr></thead><tbody>${checks}</tbody></table><h2>6. Automatic concept program</h2><table><thead><tr><th>Zone</th><th>Share</th><th>Indicative area / floor</th></tr></thead><tbody>${designProgram(r).map(x=>'<tr><td>'+escHtml(x.name)+'</td><td>'+x.sharePercent+'%</td><td>'+FMT(x.indicativeAreaPerFloorM2,2)+' m²</td></tr>').join('')}</tbody></table><ul>${engineeringDescriptions(r).map(x=>'<li><b>'+escHtml(x.title)+':</b> '+escHtml(x.detail)+'</li>').join('')}</ul><h2>7. Calculation assumptions</h2><ul>${ass}</ul><h2>8. Mandatory professional review</h2><ul>${d.professionalReviewRequired.map(x=>'<li>'+escHtml(x)+'</li>').join('')}</ul><h2>9. Excluded scope</h2><ul>${d.excluded.map(x=>'<li>'+escHtml(x)+'</li>').join('')}</ul><h2>10. References to verify</h2><ul>${refs.map(x=>'<li>'+escHtml(x)+'</li>').join('')}</ul><footer><hr><p>Terravex APEX Engineering Studio · Concept report · ${escHtml(r.createdAt)}</p></footer></html>`;
+ }
+
+ function render(result){
+   latest=result;const unit=result.areaUnit;
+   set('engOutPlot',areaFormat(result.plotArea,unit));set('engOutPlotSI',FMT(result.plotArea,2)+' m²');set('engOutFootprint',areaFormat(result.footprint,unit));set('engOutGFA',areaFormat(result.gfa,unit));set('engOutHeight',FMT(result.height,2)+' m');set('engOutFAR',FMT(result.far,3));set('engOutFARState',result.farLimit===null?'Limit not supplied':'Entered limit '+FMT(result.farLimit,2));set('engOutPerimeter',FMT(result.perimeter,2)+' m');set('engVisualShape',result.shape.toUpperCase()+' MASSING');set('engVisualFloors',result.floors+' STOREYS');set('engVisualHeight',FMT(result.height,2)+' M');
+   const host=$('engFeasibilityFlags');if(host)host.innerHTML=result.flags.map(f=>'<div class="eng-flag '+f.kind+'"><b>'+escHtml(f.title)+'</b><span>'+escHtml(f.text)+'</span></div>').join('');
+   badge('engFeasibilityBadge',result.flags.some(f=>f.kind==='bad')?'SCENARIO LIMIT EXCEEDED':'CONCEPT CHECKED',result.flags.some(f=>f.kind==='bad')?'warn':'sim');
+   const body=$('engFinishRows');if(body)body.innerHTML=result.finishes.map(f=>'<tr><td>'+escHtml(f.name)+'</td><td>'+escHtml(f.basis)+'</td><td>'+FMT(f.qty,1)+' m²</td></tr>').join('');
+   set('engTimestamp','Calculated '+new Date(result.createdAt).toLocaleString());set('engLiveState','SCENARIO RECALCULATED');const msg=$('engInputMessage');if(msg)msg.textContent='Concept recalculated. Full report, safety review, finish schedule and export options are refreshed above. All quantities are preliminary and non-structural; this is not a construction BOQ or engineering approval.';
+   renderReport(result);drawMassing(result);drawFloorPlan(result);if(entered&&$('engAutoRotate')?.checked&&!raf)drawMassing(result,true);
+ }
+ function clearInvalidOutputs(message){latest=null;if(raf){cancelAnimationFrame(raf);raf=0;}['engOutPlot','engOutPlotSI','engOutFootprint','engOutGFA','engOutHeight','engOutFAR','engOutPerimeter'].forEach(id=>set(id,'—'));set('engVisualShape','INPUT ERROR');set('engVisualFloors','— STOREYS');set('engVisualHeight','— M');const host=$('engFeasibilityFlags');if(host)host.innerHTML='<div class="eng-flag bad"><b>Calculation blocked</b><span>'+escHtml(message)+'</span></div>';const body=$('engFinishRows');if(body)body.innerHTML='<tr><td colspan="3">No schedule generated from invalid input.</td></tr>';badge('engFeasibilityBadge','INPUT ERROR','warn');set('engLiveState','INPUT ERROR');const m=$('engInputMessage');if(m)m.textContent=message;renderReport(null,message);drawMassingError(message);const pc=$('engPlanCanvas');if(pc){const cx=pc.getContext('2d');if(cx){cx.clearRect(0,0,pc.width,pc.height);cx.fillStyle='#f4f8fb';cx.fillRect(0,0,pc.width,pc.height);cx.fillStyle='#a64a42';cx.font='bold 22px system-ui';cx.fillText('2D PLAN PREVIEW UNAVAILABLE',34,70);cx.fillStyle='#587283';cx.font='14px system-ui';cx.fillText(String(message).slice(0,130),34,102);set('engPlanStatus','INPUT ERROR · PREVIEW CLEARED');}}}
+ function drawMassingError(message){const c=$('engMassCanvas');if(!c)return;const ctx=c.getContext('2d');if(!ctx)return;ctx.clearRect(0,0,c.width,c.height);ctx.fillStyle='#081827';ctx.fillRect(0,0,c.width,c.height);ctx.fillStyle='#ffb4a8';ctx.font='bold 22px system-ui';ctx.fillText('DESIGN PREVIEW UNAVAILABLE',35,70);ctx.fillStyle='#aac2d2';ctx.font='14px system-ui';ctx.fillText(String(message).slice(0,120),35,105);}
+ function calculate(){if(calcTimer){clearTimeout(calcTimer);calcTimer=0;}try{const r=calculateScenario(collect());render(r);return r;}catch(e){clearInvalidOutputs(String(e.message||e));return null;}}
+ function pstr(n){return (Math.abs(n)<1e-9?0:n).toFixed(4);}
+ function dxfEntityPolyline(points,z,layer){let s='0\nPOLYLINE\n8\n'+layer+'\n66\n1\n70\n9\n10\n0\n20\n0\n30\n0\n';for(const pt of points){s+='0\nVERTEX\n8\n'+layer+'\n10\n'+pstr(pt[0])+'\n20\n'+pstr(pt[1])+'\n30\n'+pstr(z)+'\n70\n32\n';}return s+'0\nSEQEND\n8\n'+layer+'\n';}
+ function dxfFace(points,layer){const p=points.length===3?[...points,points[2]]:points;let s='0\n3DFACE\n8\n'+layer+'\n';for(let i=0;i<4;i++)s+=(10+i)+'\n'+pstr(p[i][0])+'\n'+(20+i)+'\n'+pstr(p[i][1])+'\n'+(30+i)+'\n'+pstr(p[i][2])+'\n';return s;}
+ function buildDxf(r){const sc=Math.sqrt(r.coverage/100),foot=r.sitePoints.map(p=>[p[0]*sc,p[1]*sc]),z=r.height,minX=Math.min(...r.sitePoints.map(p=>p[0]))-5,minY=Math.min(...r.sitePoints.map(p=>p[1]))-5,maxX=Math.max(...r.sitePoints.map(p=>p[0]))+5,maxY=Math.max(...r.sitePoints.map(p=>p[1]))+5;let out=dxfR12Header(minX,minY,maxX,maxY)+dxfR12LayerTable([['0',7],['SITE',8],['FOOTPRINT',4],['MASSING',5],['LEVELS',3],['NOTES',7]])+dxfR12Blocks()+'0\nSECTION\n2\nENTITIES\n';out+=dxfEntityPolyline(r.sitePoints,0,'SITE')+dxfEntityPolyline(foot,0,'FOOTPRINT');out+=dxfEntityPolyline(foot,z,'MASSING');for(let k=1;k<r.floors;k++)out+=dxfEntityPolyline(foot,z*k/r.floors,'LEVELS');for(let i=0;i<foot.length;i++){const j=(i+1)%foot.length;out+=dxfFace([[foot[i][0],foot[i][1],0],[foot[j][0],foot[j][1],0],[foot[j][0],foot[j][1],z],[foot[i][0],foot[i][1],z]],'MASSING');}for(let i=1;i<foot.length-1;i++)out+=dxfFace([[foot[0][0],foot[0][1],z],[foot[i][0],foot[i][1],z],[foot[i+1][0],foot[i+1][1],z]],'MASSING');out+=dxfText2d('TERRAVEX CONCEPT MASSING - NOT FOR CONSTRUCTION',0,maxY+2,1.5,'NOTES')+dxfText2d('AUTOCAD 2007 COMPATIBLE R12 / AC1009 - DRAWING UNITS ARE METRES',0,maxY+.3,1,'NOTES');out+='0\nENDSEC\n0\nEOF\n';return out;}
+ function download(name,data,type){try{const blob=new Blob([data],{type});if(typeof navigator!=='undefined'&&navigator.msSaveBlob){navigator.msSaveBlob(blob,name);return true;}if(typeof URL==='undefined'||typeof URL.createObjectURL!=='function')throw new Error('This browser does not support direct file downloads. Try a current Chrome, Edge or Firefox browser.');const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;a.rel='noopener';a.style.display='none';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);return true;}catch(e){const m=$('engInputMessage');if(m)m.textContent='Export failed: '+String(e.message||e);badge('engReportBadge','EXPORT FAILED','warn');return false;}}
+ function exportDxf(){const r=calculate();if(!r)return false;const ok=download('terravex-3d-concept-massing-AutoCAD2007-R12-not-for-construction.dxf',buildDxf(r),'application/dxf');if(ok)set('engInputMessage','3D conceptual massing DXF exported in metres.');return ok;}
+ function exportPlanDxf(){const r=calculate();if(!r)return false;const ok=download('terravex-2d-custom-floor-plan-AutoCAD2007-R12-not-for-construction.dxf',buildPlanDxf(r),'application/dxf');if(ok)set('engInputMessage','2D conceptual floor-plan DXF exported in metres. legacy R12 / AC1009 DXF for AutoCAD 2007; selected geometry and typology-specific zones are clipped to the footprint. Drawing units are metres. Concept only.');return ok;}
+ function csvEscape(s){return '"'+String(s).replace(/"/g,'""')+'"';}
+ function exportCsv(){const r=calculate();if(!r)return false;const rows=[['Item','Basis','Quantity','Unit','Classification'],...r.finishes.map(f=>[f.name,f.basis,FMT(f.qty,3),'m2','Non-structural preliminary allowance'])];const ok=download('terravex-non-structural-finish-allowance.csv','\ufeff'+rows.map(row=>row.map(csvEscape).join(',')).join('\r\n'),'text/csv;charset=utf-8');if(ok)set('engInputMessage','Preliminary non-structural finish allowance CSV exported.');return ok;}
+ function exportJson(){const r=calculate();if(!r)return false;const report=reportData(r);const ok=download('terravex-engineering-complete-concept-report.json',JSON.stringify(report,null,2),'application/json');if(ok)set('engInputMessage','Complete concept scenario JSON exported.');return ok;}
+ function exportHtml(){const r=calculate();if(!r)return false;const ok=download('terravex-engineering-design-safety-report.html',buildHtmlReport(r),'text/html;charset=utf-8');if(ok)set('engInputMessage','Full HTML engineering report downloaded. Open it in a browser and use Print / Save as PDF.');return ok;}
+ function exportSvg(){const r=calculate();if(!r)return false;const ok=download('terravex-concept-site-plan-not-for-construction.svg',buildSvg(r),'image/svg+xml;charset=utf-8');if(ok)set('engInputMessage','2D conceptual plan SVG exported.');return ok;}
+ async function useEarthViewCentre(){const mod=window.TERRAVEX_EARTH_COMMAND,C=mod?.getCesium?.(),v=mod?.getViewer?.();if(!C||!v){set('engInputMessage','Open Live 3D Earth, pan/zoom to the proposed project region, return here and press the site-context button again.');badge('engReportBadge','SITE CONTEXT NOT SET','warn');return false;}let cart=null;try{const w=v.canvas?.clientWidth||800,h=v.canvas?.clientHeight||600,pixel=new C.Cartesian2(w/2,h/2),hit=v.camera.pickEllipsoid(pixel,v.scene.globe.ellipsoid);if(hit)cart=C.Cartographic.fromCartesian(hit);else if(v.camera.positionCartographic)cart=v.camera.positionCartographic;}catch{}if(!cart)throw new Error('The centre of the Earth view could not be converted to geographic coordinates. Zoom closer to the land surface and retry.');const lat=C.Math.toDegrees(cart.latitude),lon=C.Math.toDegrees(cart.longitude);if(!Number.isFinite(lat)||!Number.isFinite(lon)||Math.abs(lat)>90||Math.abs(lon)>180)throw new Error('The selected Earth view centre did not produce valid geographic coordinates.');$('engLatitude').value=String(lat);$('engLongitude').value=String(lon);set('engSatelliteStatus','EARTH VIEW CENTRE SELECTED · '+lat.toFixed(5)+', '+lon.toFixed(5)+' · NOT A SURVEYED PARCEL');if(latest){latest.latitude=lat;latest.longitude=lon;renderReport(latest);}set('engInputMessage','The centre of the existing 3D Earth view is saved as a preliminary map reference. It is not a parcel boundary or survey point. Searching public Sentinel-2 scene metadata…');await loadSatelliteContext(lat,lon);return true;}
+ async function loadSatelliteContext(lat,lon){const statusEl=$('engSatelliteStatus'),preview=$('engSatellitePreview');if(statusEl)statusEl.textContent='SEARCHING PUBLIC SENTINEL-2 SCENE CATALOGUE…';if(preview){preview.hidden=true;preview.replaceChildren();}const now=new Date(),start=new Date(now.getTime()-365*86400000),datePart=d=>d.toISOString().slice(0,10);const spanLat=.015,spanLon=.015/Math.max(.2,Math.cos(lat*Math.PI/180)),bbox=[lon-spanLon,lat-spanLat,lon+spanLon,lat+spanLat];const params=new URLSearchParams({collections:'sentinel-2-l2a',bbox:bbox.join(','),datetime:datePart(start)+'T00:00:00Z/'+datePart(now)+'T23:59:59Z',limit:'10',sortby:'-properties.datetime'});try{const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),18000);let response;try{response=await fetch('https://earth-search.aws.element84.com/v1/search?'+params.toString(),{signal:controller.signal,cache:'no-store'});}finally{clearTimeout(timer);}if(!response.ok)throw new Error('STAC catalogue HTTP '+response.status);const data=await response.json(),items=Array.isArray(data.features)?data.features:[];items.sort((a,b)=>Date.parse(b.properties?.datetime||'')-Date.parse(a.properties?.datetime||''));const item=items[0]||null,assets=item?.assets||{},previewUrl=assets.thumbnail?.href||assets.rendered_preview?.href||assets.visual?.href||'';satelliteContext={status:items.length?'CATALOGUE RESULTS':'NO SCENES IN SEARCH WINDOW',summary:items.length?items.length+' Sentinel-2 L2A scene records in a '+(spanLat*2).toFixed(3)+'° query area; latest acquisition '+(item?.properties?.datetime||'timestamp not supplied')+'. Scene metadata is broad context, not parcel identification.':'The public catalogue returned no Sentinel-2 scenes for this query window; no scene or elevation has been inferred.',latitude:lat,longitude:lon,receivedAt:new Date().toISOString(),sceneCount:items.length,latestAcquisition:item?.properties?.datetime||null,cloudCover:item?.properties?.['eo:cloud_cover']??null,collection:'sentinel-2-l2a',previewUrl:previewUrl&&/^https:\/\//i.test(previewUrl)?previewUrl:null};if(statusEl)statusEl.textContent=satelliteContext.status+' · '+items.length+' SCENES · '+(satelliteContext.latestAcquisition||'NO ACQUISITION TIME');if(preview&&item){const title=document.createElement('b');title.textContent='Latest public scene: '+(item.id||'Sentinel-2 L2A');const meta=document.createElement('span');meta.textContent='Acquisition '+(satelliteContext.latestAcquisition||'not supplied')+' · cloud cover '+(satelliteContext.cloudCover===null?'not supplied':Number(satelliteContext.cloudCover).toFixed(1)+'%');preview.append(title,meta);if(satelliteContext.previewUrl){const img=document.createElement('img');img.src=satelliteContext.previewUrl;img.alt='Public Sentinel-2 catalogue preview; not a site survey';img.loading='lazy';img.referrerPolicy='no-referrer';preview.append(img);}preview.hidden=false;}if(latest)renderReport(latest);set('engInputMessage','Satellite metadata search completed. It does not define the legal parcel, plot dimensions, terrain levels, soil or foundation conditions. The auto-generated design assumptions remain clearly labelled.');return satelliteContext;}catch(e){satelliteContext={status:'CATALOGUE UNAVAILABLE',summary:'Public Sentinel-2 catalogue query failed ('+String(e.message||e)+'). No imagery, land cover or elevation result has been fabricated.',latitude:lat,longitude:lon,receivedAt:new Date().toISOString(),sceneCount:0,latestAcquisition:null,cloudCover:null,collection:'sentinel-2-l2a',previewUrl:null};if(statusEl)statusEl.textContent='SATELLITE CATALOGUE UNAVAILABLE · '+String(e.message||e);if(latest)renderReport(latest);set('engInputMessage','Satellite catalogue is unavailable. The conceptual layout can still be downloaded, but the report will identify site imagery as unavailable.');return satelliteContext;}}
+ function clearEarthMassing(){const mod=window.TERRAVEX_EARTH_COMMAND,v=mod?.getViewer?.();if(v&&v.entities){for(const entity of earthEntities){try{v.entities.remove(entity)}catch{}}}earthEntities=[];const m=$('engInputMessage');if(m)m.textContent='Terravex concept geometry has been removed from the shared 3D Earth. The Earth imagery and all existing layers are unchanged.';}
+ function plotMassingOnEarth(r,lat,lon){const mod=window.TERRAVEX_EARTH_COMMAND,C=mod?.getCesium?.(),v=mod?.getViewer?.();if(!C||!v||!v.entities)throw new Error('The existing Cesium 3D Earth viewer is not ready. Open Live 3D Earth once, then retry.');if(Math.max(r.a||0,r.b||0)>20000)throw new Error('The shared-globe parcel overlay is limited to local concept plots up to 20 km across; use a surveyed GIS polygon for regional projects.');clearEarthMassing();const cosLat=Math.max(.15,Math.cos(lat*Math.PI/180)),toGeo=pt=>[lon+(pt[0]/(111320*cosLat)),lat+(pt[1]/110540)];const plot=r.sitePoints.map(toGeo),scale=Math.sqrt(r.coverage/100),foot=r.sitePoints.map(pt=>toGeo([pt[0]*scale,pt[1]*scale]));const closed=pts=>pts.concat([pts[0]]);const siteLine=closed(plot).flatMap(pt=>pt);const sitePositions=C.Cartesian3.fromDegreesArray(siteLine);const entityStyle=C.Color?.fromCssColorString?C.Color.fromCssColorString('#55d8f4'):C.Color.CYAN;const siteEntity=v.entities.add({name:'TERRAVEX concept parcel boundary (schematic)',polyline:{positions:sitePositions,width:2,material:entityStyle.withAlpha(.85),clampToGround:true}});earthEntities.push(siteEntity);const footprintPositions=C.Cartesian3.fromDegreesArray(foot.flatMap(pt=>pt));const groundHeight=v.scene?.globe?.getHeight?.(C.Cartographic.fromDegrees(lon,lat))||0;const building=v.entities.add({name:'TERRAVEX conceptual building massing — NOT FOR CONSTRUCTION',polygon:{hierarchy:footprintPositions,height:groundHeight,extrudedHeight:groundHeight+r.height,material:entityStyle.withAlpha(.28),outline:true,outlineColor:entityStyle.withAlpha(.95)}});earthEntities.push(building);if(r.floors<=100){for(let k=1;k<r.floors;k++){const z=groundHeight+k*r.floorHeight,level=closed(foot).map(pt=>C.Cartesian3.fromDegrees(pt[0],pt[1],z));const levelEntity=v.entities.add({name:'Concept floor level '+(k+1)+' (visual only)',polyline:{positions:level,width:1,material:entityStyle.withAlpha(.40)}});earthEntities.push(levelEntity);}}const siteDiagonal=Math.hypot(r.a||0,r.b||0);const cameraHeight=Math.min(100000,Math.max(1800,siteDiagonal*2.2+r.height*2.5));v.camera.flyTo({destination:C.Cartesian3.fromDegrees(lon,lat,cameraHeight),duration:1.6});v.scene?.requestRender?.();return earthEntities.length;}
+ async function openSiteInEarth(){const r=calculate();if(!r)return;const lat=Number(input('engLatitude')),lon=Number(input('engLongitude'));if(input('engLatitude')===''||input('engLongitude')===''||!Number.isFinite(lat)||!Number.isFinite(lon)||Math.abs(lat)>90||Math.abs(lon)>180){const m=$('engInputMessage');if(m)m.textContent='Enter valid site latitude and longitude first. Coordinates must come from a survey or a user-authorized source; the app does not verify plot boundaries.';return;}document.querySelector('.nav button[data-page=\"earthcommand\"]')?.click();const m=$('engInputMessage');if(m)m.textContent='Opening the shared 3D Earth and preparing the conceptual building overlay…';for(let attempt=0;attempt<32;attempt++){const mod=window.TERRAVEX_EARTH_COMMAND,C=mod?.getCesium?.(),v=mod?.getViewer?.();if(C&&v&&v.entities){try{const n=plotMassingOnEarth(r,lat,lon);if(m)m.textContent='Concept massing plotted on the existing Cesium 3D Earth ('+n+' visual entities). Plot geometry is schematic and coordinates are user-supplied; it is not a surveyed or structural design.';return;}catch(e){if(m)m.textContent=e.message;return;}}await new Promise(resolve=>setTimeout(resolve,250));}if(m)m.textContent='The shared 3D Earth did not become ready. Check the Cesium script/network status, open Live 3D Earth once, then retry.';}
+
+ function enter(){entered=true;updateShapeInputs();if(!latest)calculate();const repaint=()=>{if(!entered)return;if(latest){drawMassing(latest,Boolean($('engAutoRotate')?.checked));drawFloorPlan(latest);renderReport(latest);}};requestAnimationFrame(()=>requestAnimationFrame(repaint));}
+ function leave(){entered=false;if(raf){cancelAnimationFrame(raf);raf=0;}if(latest)drawMassing(latest,false);}
+ function queueCalculation(){if(calcTimer)clearTimeout(calcTimer);set('engLiveState','CALCULATING FROM INPUTS');badge('engFeasibilityBadge','UPDATING SCENARIO','sim');calcTimer=setTimeout(()=>{calcTimer=0;calculate()},180);}
+ function init(){if(!$('page-engineering'))return;['engFloors','engUse','engGeometry','engLayoutStyle'].forEach(id=>$(id)?.addEventListener('input',queueCalculation));['engUse','engGeometry','engLayoutStyle'].forEach(id=>$(id)?.addEventListener('change',()=>{updateShapeInputs();queueCalculation();}));$('engUseEarthContext')?.addEventListener('click',()=>useEarthViewCentre().catch(e=>set('engSatelliteStatus','SITE CONTEXT FAILED · '+String(e.message||e))));$('engRenderMode')?.addEventListener('change',()=>{if(latest)drawMassing(latest)});$('engAutoRotate')?.addEventListener('change',()=>{if(!$('engAutoRotate').checked&&raf){cancelAnimationFrame(raf);raf=0;}else if(latest&&!raf)drawMassing(latest,true)});$('engViewReset')?.addEventListener('click',()=>{angle=0;if(latest){drawMassing(latest);if(entered&&$('engAutoRotate')?.checked)drawMassing(latest,true);}});$('engCalculate')?.addEventListener('click',calculate);$('engGeometry')?.addEventListener('change',updateShapeInputs);$('engRunScenario')?.addEventListener('click',calculate);$('engReset')?.addEventListener('click',()=>{if($('engFloors'))$('engFloors').value='8';if($('engUse'))$('engUse').value='residential';if($('engGeometry'))$('engGeometry').value='rectangle';if($('engLayoutStyle'))$('engLayoutStyle').value='auto';if($('engLatitude'))$('engLatitude').value='';if($('engLongitude'))$('engLongitude').value='';satelliteContext=null;const preview=$('engSatellitePreview');if(preview){preview.replaceChildren();preview.hidden=true;}set('engSatelliteStatus','SITE NOT SELECTED · GENERIC LAND ASSUMPTIONS ONLY');calculate()});$('engExportPlanDxf')?.addEventListener('click',exportPlanDxf);$('engQuickExportPlanDxf')?.addEventListener('click',exportPlanDxf);$('engExportDxf')?.addEventListener('click',exportDxf);$('engQuickExportDxf')?.addEventListener('click',exportDxf);$('engExportCsv')?.addEventListener('click',exportCsv);$('engQuickExportCsv')?.addEventListener('click',exportCsv);$('engExportJson')?.addEventListener('click',exportJson);$('engQuickExportJson')?.addEventListener('click',exportJson);$('engExportReport')?.addEventListener('click',exportHtml);$('engQuickExportHtml')?.addEventListener('click',exportHtml);$('engQuickExportSvg')?.addEventListener('click',exportSvg);$('engOpenEarth')?.addEventListener('click',openSiteInEarth);$('engClearEarth')?.addEventListener('click',clearEarthMassing);$('engGenerateReport')?.addEventListener('click',()=>{$('engReportMonitor')?.scrollIntoView({behavior:'smooth',block:'start'});if(latest)renderReport(latest);});calculate();}
+ window.TERRAVEX_ENGINEERING_STUDIO={enter,leave,calculate,calculateScenario,buildDxf,buildPlanDxf,buildSvg,buildHtmlReport,reportData,safetyReview,designProgram,makeAutoAssumptions,getPlanLayout,drawFloorPlan,drawMassing,plotMassingOnEarth,clearEarthMassing,useEarthViewCentre,getLatest:()=>latest,getSatelliteContext:()=>satelliteContext};
+ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init,{once:true});else init();
+})();
+
+
+/* TERRAVEX v55 · Project type + storey background analysis.
+ * Additive UI inside the existing 3D Engineering panel only.
+ * This is a typology screening profile, not a site investigation, code check,
+ * structural solver, fire strategy, BIM model or construction approval.
+ */
+(()=>{'use strict';
+ const $=id=>document.getElementById(id);
+ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ const fmt=(v,d=1)=>Number.isFinite(Number(v))?Number(v).toLocaleString(undefined,{maximumFractionDigits:d}):'—';
+ const PROFILES={"residential":{"title":"Residential building","context":"Housing project focused on safe and comfortable dwelling, privacy, daylight, ventilation, domestic services and reliable vertical circulation.","planning":["Separate public arrival, resident access, private dwelling areas, shared amenity, waste/service and maintenance routes.","Coordinate unit mix, room daylight, cross-ventilation opportunities, acoustic privacy, balconies and accessible circulation.","Reserve a continuous stair/lift/service-core zone and align wet areas and risers vertically where feasible.","Test parking, drop-off, refuse collection, fire-appliance access and usable open space against the surveyed site and local controls."],"structure":["Compare a regular gravity and lateral-load path with the proposed core, grids, openings and façade offsets; avoid unreviewed transfer conditions.","Check floor loads for residential occupancy, partitions, water tanks, plant, balconies and any parking podium using the adopted code basis.","Assess wind/seismic response, drift, torsion, diaphragm action, foundation settlement and robustness through a qualified structural design."],"services":["Estimate domestic water demand and storage/pumping zones from occupancy and authority supply data; do not infer pressure from storey count alone.","Plan soil/waste/rainwater drainage, ventilation, electrical distribution, emergency power, telecoms, lifts and refuse handling.","Separate and maintain accessible meter, pump, electrical, fire-service and service-riser rooms."],"site":["Obtain a cadastral/topographic survey for boundary, levels, setbacks, easements, road access and adjacent-building constraints.","Investigate soil profile, groundwater, settlement potential, drainage, flood exposure and seismic site class using site-specific evidence.","Assess orientation, shading, privacy, noise, dust, prevailing wind, sun exposure and usable outdoor space."],"life":["Develop an occupancy-based fire strategy with protected escape routes, travel-distance checks, compartmentation, alarms, suppression and fire-service access.","Confirm accessible routes, stairs, lift provision, refuge/evacuation provisions and emergency lighting under the locally adopted requirements.","Verify that residential security, doors and access controls do not obstruct emergency egress."],"risks":["Podium/parking or irregular setbacks can create transfer and torsional demands that are not represented by the massing model.","Domestic water, drainage and lift demand may change materially with occupancy and vertical extent.","Noise, privacy, daylight, overheating and flood resilience need site-specific assessment."],"evidence":["Occupancy and dwelling schedule, unit mix, parking and amenity brief.","Surveyed site boundary, levels, access, setbacks and utility records.","Geotechnical investigation and groundwater/flood information.","Adopted planning, fire, accessibility, wind and seismic design basis."],"storey_focus":"Check dwelling repetition, service-riser continuity, water-pressure zoning, lift strategy and vertical fire/egress arrangements against the actual occupancy and adopted rules."},"duplex":{"title":"Duplex residential typology","context":"Two-level dwelling arrangement with internal vertical connection. The concept must distinguish the dwelling's internal stair/void from the building's required common escape and service circulation.","planning":["Map the lower and upper dwelling functions, internal stair, double-height spaces, private zones, balconies and service rooms.","Coordinate internal stair geometry, headroom, landings, guards, accessibility strategy and the effect of stair openings on usable floor area.","Keep wet rooms and service risers coordinated between levels where practicable; record any intentional offsets.","Where the selector is used for more than two storeys, clarify whether duplex units repeat vertically and document the dwelling stacking."],"structure":["Check stair and void openings, edge beams, local diaphragm continuity and load transfer around double-height spaces.","Review discontinuities, transfer members, cantilevers, balcony loads and any non-aligned walls/columns with a structural engineer.","Do not treat the internal dwelling stair as a structural system or as proof of compliant building egress."],"services":["Coordinate two-level domestic plumbing, drainage venting, electrical/data routes, smoke detection, HVAC/ventilation and acoustic separation.","Confirm water pressure, hot-water distribution and maintenance access for vertically separated rooms.","Consider separate metering or service isolation where required by the ownership/tenancy arrangement."],"site":["Verify site access, parking/drop-off, privacy between neighbouring units, daylight, drainage and flood exposure.","Obtain survey and geotechnical data before selecting foundation type or assuming a level platform."],"life":["Check escape provisions independently for each level and the whole building; do not assume one internal stair is an acceptable sole escape route.","Review protection to stair/void interfaces, smoke spread, fire detection, accessible entry and any required external/common stairs."],"risks":["Double-height voids and stair openings reduce diaphragm area and may affect structural force paths.","Repeated duplex modules above the minimum two levels need an explicit unit-stacking and ownership/egress strategy.","Stair comfort, accessibility, smoke movement and inter-floor acoustics need coordinated review."],"evidence":["Two-level room/occupancy schedule and stair/void dimensions.","Structural framing concept around openings and any transfer conditions.","Fire/egress strategy for the dwelling and host building.","Survey, geotechnical report and local planning/accessibility requirements."],"storey_focus":"The duplex minimum is two storeys in this selector. For a taller host building, identify whether duplexes repeat, how common circulation works and how each dwelling connects to independent building escape routes."},"triplex":{"title":"Triplex residential typology","context":"Three-level dwelling arrangement requiring a coordinated internal vertical route, floor openings, service continuity and a separate whole-building life-safety strategy.","planning":["Allocate the three dwelling levels (for example, public/living, private/sleeping and flexible/roof-level functions) only after the brief is confirmed.","Coordinate a continuous internal stair, landings, headroom, voids, guards and accessible alternatives where required.","Keep kitchens, bathrooms, laundry and plant aligned where possible to reduce plumbing offsets and maintenance complexity.","Define the relationship between each triplex unit, shared corridors, lifts and common areas if units are stacked in a taller building."],"structure":["Assess stair/void openings across multiple levels, diaphragm continuity, transfer demands and alignment of vertical load-bearing elements.","Check cumulative gravity, wind and seismic actions for the host building; the triplex archetype itself is not a frame analysis.","Review roof/terrace, cantilever and double-height features for local structural and waterproofing design."],"services":["Coordinate multi-level water pressure, drainage stacks, venting, electrical/data distribution, HVAC zoning and fire services.","Plan maintainable access to roof-level equipment, tanks, terraces and concealed service routes.","Review acoustic and fire separation between levels and between adjacent dwelling units."],"site":["Verify survey levels, flood levels, ground access, daylight, privacy, boundary offsets and neighbouring context.","Obtain borehole/laboratory evidence and assess foundation settlement and groundwater before foundation decisions."],"life":["Check means of escape and travel distances for all three internal levels and the host building under the adopted fire strategy.","Assess smoke spread through interconnected voids, stair protection, detection, compartmentation and accessible evacuation arrangements."],"risks":["Three connected levels can create long internal escape paths and smoke paths if voids are not carefully designed.","Service offsets, stacked wet rooms and stair openings can complicate structure and construction.","Triplex units above three storeys need a documented repeated-unit and common-circulation arrangement."],"evidence":["Three-level room schedule, section drawings and stair/void geometry.","Structural concept showing vertical alignment and diaphragm openings.","Fire and evacuation strategy covering dwelling and whole-building routes.","Survey, geotechnical information, utilities and local authority controls."],"storey_focus":"The triplex minimum is three storeys in this selector. When the overall project exceeds three storeys, clearly distinguish the three-level dwelling module from total building height and common escape arrangements."},"commercial":{"title":"Commercial / office building","context":"Flexible workplace and public-facing building requiring adaptable floor plates, occupant circulation, robust ICT, indoor environmental quality and maintainable building services.","planning":["Separate reception/public zones, work areas, meeting rooms, amenities, back-of-house, loading and service access.","Assess occupant density, workstation flexibility, collaboration rooms, accessible circulation and after-hours zoning.","Coordinate core position, floor-plate depth, daylight penetration, escape stairs and future tenant subdivision.","Reserve space for electrical/ICT rooms, risers, HVAC plant, refuse and facilities-management operations."],"structure":["Set floor loading criteria from actual office use, storage, meeting/assembly spaces, plant and any archive/server areas.","Review column grid, long-span flexibility, vibration/deflection, façade support and lateral stability.","Check future fit-out loads and penetrations so tenant changes do not undermine structural/fire systems."],"services":["Plan zoned HVAC, outdoor-air provision, controls, lighting, emergency power, lifts, ICT/data rooms and resilient connectivity.","Assess electrical demand, cooling loads and heat rejection for server/IT spaces using an equipment schedule.","Coordinate separate metering, maintainable plant access and after-hours energy control."],"site":["Study pedestrian/transit access, vehicle drop-off, deliveries, parking, loading, stormwater and emergency vehicle access.","Check solar glare, surrounding shading, wind at entrances, noise, air quality, flood and geotechnical constraints."],"life":["Determine the occupant load by actual use and prepare a fire/egress strategy for open work floors, meeting rooms and public areas.","Coordinate protected stairs, compartmentation, alarm/suppression, smoke control where required, emergency lighting and fire-service access."],"risks":["Tenant fit-out changes can alter occupancy, partitions, fire compartmentation and service loads.","High ICT/cooling demand and poor plant redundancy can create operational downtime.","Large open plates can produce long travel distances or deep-plan daylight/ventilation problems."],"evidence":["Tenant/occupancy brief, peak population and fit-out criteria.","Equipment and ICT schedule, utility capacity letters and energy-use baseline.","Fire strategy, accessibility requirements and adopted design code.","Survey, traffic/access, flood, geotechnical and local planning evidence."],"storey_focus":"As storeys increase, assess lift capacity and zoning, water-pressure zones, vertical service distribution, wind/seismic drift, smoke/fire strategy and floor-by-floor tenant separation."},"multinational":{"title":"Multinational corporate campus (civilian)","context":"Civilian multi-building office/campus concept combining workplaces, collaboration, visitor/public areas, shared amenities and campus-wide utilities. It is not a defence or operational-security layout.","planning":["Define the campus program by building, phase, occupancy, shared amenity, visitor arrival, staff movement, service yards and public interface.","Prepare a campus-wide land-use and circulation framework before fixing individual footprints.","Coordinate pedestrian routes, accessible links, emergency access, deliveries, parking and inter-building connections.","Provide phased expansion zones and identify which facilities/services are shared versus building-specific."],"structure":["Design and review each building's load path and lateral system independently; campus-level massing is not a structural model.","Assess movement joints, differential settlement and movement between linked buildings where applicable.","Check foundations, plant platforms, roof spans and façade interfaces using actual equipment and site data."],"services":["Plan campus electrical capacity, backup strategy, water storage/distribution, wastewater, stormwater, ICT/data backbone and central plant.","Map critical and non-critical loads, redundancy objectives, metering boundaries and service isolation.","Coordinate inter-building ducts/pipes/cable routes and maintain access for repair without disrupting occupied areas."],"site":["Obtain a full topographic/cadastral survey and map drainage paths, flood levels, utility corridors, easements and phasing constraints.","Assess traffic impacts, public transport, landscape/shade, heat island, ecology, noise and emergency vehicle access.","Use environmental and geotechnical investigations at building-specific footprints; regional datasets are not a substitute."],"life":["Prepare both campus-wide emergency access/assembly planning and building-by-building fire/egress strategies.","Verify occupant movement between buildings, accessible routes, fire-service access and separation distances using local requirements."],"risks":["Phased development can create temporary access, drainage, fire-route and utility-capacity conflicts.","Central plant or shared utilities can become single points of failure without a documented resilience strategy.","Connecting buildings can complicate movement joints, fire separation and evacuation."],"evidence":["Campus master brief, land ownership/boundary survey, phase plan and occupancy schedule.","Traffic/access study, drainage/flood study and utility capacity statements.","Building-specific geotechnical reports and structural design bases.","Campus emergency plan plus each building's adopted fire/accessibility requirements."],"storey_focus":"Increasing height in one or more campus buildings changes lift, fire, water, structural and construction logistics independently. Do not apply one building's storey assumptions to the entire campus."},"education":{"title":"Education building","context":"Learning environment for students, staff and visitors. The design must coordinate teaching spaces, safe crowd movement, acoustics, daylight, sanitation, accessibility and any specialist rooms.","planning":["Separate teaching/classroom, laboratory/workshop, administration, library, assembly, food, sanitation and outdoor learning/play functions.","Plan age-appropriate supervision, accessible circulation, clear wayfinding, waiting/drop-off and safe arrival/departure.","Coordinate classroom orientation, daylight/glare control, acoustic separation and flexible learning spaces.","Identify specialist room requirements (science, art, IT, workshop) before sizing ventilation, power and drainage."],"structure":["Set occupancy and floor loads by actual classroom, library shelving, assembly, laboratory and workshop use.","Assess vibration/deflection for teaching spaces, long-span halls, rooftop equipment and potential future fit-out.","Review stair and corridor crowd loads, robust guardrails and a clear structural load path."],"services":["Provide ventilation, thermal comfort, lighting, data/Wi-Fi, power, water, sanitation, drainage and safe laboratory utilities where applicable.","Plan maintenance access, water hygiene, emergency power needs and isolation for specialist teaching equipment.","Coordinate acoustic performance and fresh-air requirements with room occupancy and operating schedules."],"site":["Study school-bus/drop-off, pedestrian crossings, cycle/parking, emergency access and separation from traffic hazards.","Check outdoor shade, play areas, flood/drainage, noise, air quality, solar orientation and safe boundary interfaces.","Investigate local geology, groundwater and foundation conditions using site-specific testing."],"life":["Develop an occupancy-based fire/evacuation plan including assembly areas, accessible evacuation and safe release of children/students.","Review crowd flow at stairs, corridors, assembly spaces, gates and transitions between indoor/outdoor areas.","Confirm laboratory/workshop risk controls, alarms, emergency showers or special provisions only where the actual program requires them."],"risks":["Peak arrival/dismissal traffic and crowd surges may govern site circulation more than average daily occupancy.","Poor classroom acoustics, glare, overheating or ventilation can reduce learning quality.","Laboratories/workshops need program-specific services and safety review; the base type does not define them."],"evidence":["Student/staff numbers, age groups, timetable and room schedule.","Specialist lab/workshop equipment and utility schedule.","Traffic/drop-off and pedestrian safety study, accessibility and fire strategy.","Survey, geotechnical, drainage/flood and local education/planning requirements."],"storey_focus":"For taller education buildings, investigate safe student movement, lift/accessibility provision, crowd-flow at stairs, evacuation strategy, service distribution and operational supervision on every level."},"healthcare":{"title":"Healthcare building","context":"Healthcare facility concept requiring patient-centred circulation, clinical adjacencies, clean/dirty separation, reliable critical services and specialist infection-control and life-safety design.","planning":["Map patient, staff, visitor, clean supply, dirty utility, waste, specimen and emergency routes before arranging departments.","Separate waiting/public, consultation, treatment, diagnostics, inpatient, staff, support and restricted clinical areas as required by the actual care model.","Plan stretcher routes, patient transfer, accessible toilets, clinical observation, privacy and future equipment replacement routes.","Do not infer department sizes or clinical workflows from the generic healthcare type; obtain a room data sheet and clinical brief."],"structure":["Confirm loads for imaging equipment, medical plant, roof equipment, storage, clinical partitions and vibration-sensitive rooms.","Check equipment base/floor vibration, shielding coordination where applicable, openings, transfer loads and vertical service routes.","Structural design must account for any required operational continuity and specialist equipment constraints."],"services":["Develop clinical-grade ventilation and pressure relationships, filtration, temperature/humidity control and infection-control review.","Coordinate medical gases, vacuum, nurse call, clinical power, emergency/UPS, generator, IT, water hygiene and wastewater with qualified specialists.","Provide service redundancy and isolation for critical clinical functions; define critical loads with the operator."],"site":["Check ambulance access, drop-off, patient transport, service/delivery routes, helipad only if independently justified and approved.","Investigate flood resilience, drainage, water supply reliability, power continuity, soil/settlement and local hazard exposure.","Assess surrounding pollution/noise and maintainable expansion routes."],"life":["Prepare an operator- and authority-reviewed fire strategy including progressive horizontal evacuation where applicable, compartmentation and protected movement routes.","Review smoke control, fire alarm, suppression, emergency power, evacuation lifts/refuge arrangements and patient dependency.","Clinical evacuation and infection control require specialist healthcare design; the concept output is not a healthcare compliance check."],"risks":["Patient dependency and critical-care functions can make evacuation, backup power and service continuity highly consequential.","Imaging equipment, medical gases, pressure-controlled rooms and infection-control zoning require specialist design inputs.","Poor clean/dirty circulation or unplanned service penetrations can undermine infection control and fire compartmentation."],"evidence":["Approved clinical brief, patient/staff projections and room data sheets.","Medical-equipment schedule, shielding/medical-gas/ICT requirements and critical-load schedule.","Healthcare fire strategy, infection-control plan and authority/operator requirements.","Survey, geotechnical, flood, utility capacity and resilience reports."],"storey_focus":"As healthcare height increases, examine stretcher-capable lift capacity and redundancy, patient transfer/evacuation strategy, medical-service risers, water/fire pressure zoning and continuity of critical clinical functions."},"civic":{"title":"Civic / community building","context":"Public-facing community facility that may combine assembly, local administration, social services, learning and shared amenities; peak event occupancy can govern the layout.","planning":["Separate public service counters, assembly/community halls, offices, support rooms, public toilets, storage and loading.","Define event occupancy, simultaneous-use scenarios, waiting areas, queue management and after-hours access.","Provide inclusive wayfinding, accessible toilets, quiet rooms and a clear interface with outdoor public space.","Coordinate acoustic separation between halls, offices and adjoining residential or sensitive uses."],"structure":["Set floor loading for assembly spaces, movable seating, stages, archives, roof spans and suspended equipment.","Assess long-span hall deflection/vibration, crowd loading, roof wind uplift and lateral stability.","Keep large public openings and assembly layouts coordinated with the structural grid and egress routes."],"services":["Plan flexible HVAC/ventilation for variable occupancy, event lighting, public-address, ICT, power and accessible sanitation.","Provide maintainable plant access, emergency lighting, water supply and drainage sized to actual peak usage.","Consider acoustic treatment and energy controls for halls with intermittent use."],"site":["Assess public transport, pedestrian access, accessible drop-off, traffic/parking, emergency approach and outdoor gathering space.","Investigate noise, flood, heat/shade, drainage, soil and neighbouring land-use sensitivity."],"life":["Determine maximum assembly occupancy and size escape routes, exits and assembly management under the adopted fire strategy.","Review event crowd flows, accessible evacuation, emergency communications, fire-service access and temporary event layouts."],"risks":["Event occupancy peaks may exceed normal day-to-day use and change egress demand.","Flexible room use can invalidate a fixed occupancy or fire strategy unless change control is maintained.","Poor acoustic separation or public/service circulation overlap can disrupt operations."],"evidence":["Community brief, maximum event/assembly occupancy and simultaneous-use schedule.","Stage/AV/lighting/equipment schedule and acoustic criteria.","Fire/egress, accessibility, traffic and local authority review.","Survey, geotechnical, drainage/flood and utility capacity records."],"storey_focus":"For multi-storey public buildings, analyse event crowd distribution, vertical evacuation, lift/accessibility needs, wayfinding and the separation of simultaneous events across floors."},"hotel":{"title":"Hotel / hospitality building","context":"Guest accommodation and hospitality facility requiring repeatable room modules, guest comfort, back-of-house operations, housekeeping logistics and a coordinated fire strategy.","planning":["Separate guest arrival/reception, guestroom floors, food and beverage, meeting/assembly, amenities, housekeeping, laundry, waste and deliveries.","Coordinate room module, corridor, lift lobby, housekeeping store, linen/waste routes and guest/staff circulation.","Plan acoustic privacy, daylight, thermal comfort, accessible guestrooms and service access.","Define mixed uses (restaurant, ballroom, spa, retail) because their occupancy and service needs differ from guestrooms."],"structure":["Set loads for guestrooms, public assembly/ballroom, kitchens, plant, water storage and roof amenities by actual use.","Assess repetitive framing, corridor spans, bathroom/service penetrations, vibration and façade support.","Review podium/transfer conditions where public functions, parking or plant occur below guestrooms."],"services":["Plan domestic hot water, water pressure zones, drainage, ventilation, guestroom controls, kitchen exhaust, laundry power and ICT.","Coordinate lifts, housekeeping/service lifts, refuse, linen routes and maintenance access.","Assess backup power and continuity for life-safety, key guest services and essential plant."],"site":["Study arrival/drop-off, coach/service vehicle access, loading, traffic, landscape, views, noise, flood exposure and drainage.","Check local tourism/land-use approvals, utility capacity and site geotechnical conditions."],"life":["Prepare a guest-oriented fire/egress strategy accounting for sleeping occupants, unfamiliar wayfinding, public functions and kitchen risks.","Coordinate compartmentation, alarm/notification, suppression, smoke control, protected stairs and accessible evacuation with the authority."],"risks":["Sleeping occupancy and unfamiliar guests increase the importance of clear alarm, wayfinding and evacuation arrangements.","Kitchen, laundry, plant and event spaces introduce different fire, ventilation and servicing demands.","Room-module repetition can be disrupted by plant/transfer floors or mixed-use podium arrangements."],"evidence":["Room mix, bed count, guest/staff peak occupancy and operating model.","Food-service, laundry, event, kitchen and plant equipment schedules.","Fire strategy for sleeping and assembly occupancies; accessibility requirements.","Survey, traffic/loading, geotechnical, flood and utility capacity information."],"storey_focus":"Increasing hotel height affects guest/service lift strategy, housekeeping operations, domestic hot-water and fire-water pressure zones, guest evacuation, smoke control and vertical plant distribution."},"mixeduse":{"title":"Mixed-use building","context":"Multiple occupancies combined in one development. The project must make each use, its circulation, service demand, ownership/management and fire separation explicit.","planning":["Create a use-by-floor and use-by-zone schedule (e.g. retail, office, residential, hotel or amenity) before fixing the massing.","Separate public, resident, visitor, delivery, refuse and back-of-house routes wherever operationally necessary.","Coordinate podium/tower interfaces, loading, parking, shared amenities, service access and independent operating hours.","Document ownership, metering and management boundaries for shared cores and plant."],"structure":["Review transfer structures where grid, column or wall positions change between podium and upper uses.","Set load criteria separately for residential, retail, office, assembly, parking and plant zones.","Analyse lateral stability, torsion, drift, movement joints and robustness for the full building configuration."],"services":["Provide use-specific HVAC zoning, metering, electrical loads, water, drainage, refuse, ICT and plant access.","Separate or zone fire services, smoke control, ventilation and emergency power according to the coordinated fire strategy.","Check noise/vibration from retail, plant, parking and public areas affecting residential/hotel uses."],"site":["Study peak pedestrian/vehicle/loading flows, parking, service yards, public realm, drainage, flood and surrounding access.","Verify planning controls and utility capacities for the combined occupancy rather than one dominant use."],"life":["Obtain a coordinated fire strategy for all uses, podiums, basements, shared cores, transfer floors and separated escape routes.","Check occupant loads and evacuation assumptions for each occupancy and simultaneous-use scenario.","Confirm fire-service access, compartmentation and smoke-control interfaces with the authority."],"risks":["Transfer levels, shared cores and mixed occupancies can create complex load-path and evacuation interfaces.","Conflicting operating hours, noise, odour, deliveries and security/management boundaries can undermine building operation.","Applying a single occupancy or service assumption to all floors is not valid."],"evidence":["Use-by-floor schedule, occupancy profile and operating-hour matrix.","Structural grid/transfer concept and coordinated architectural sections.","Integrated fire strategy and authority approvals for every use.","Separate utility demand schedules, metering strategy, survey and geotechnical reports."],"storey_focus":"As height grows, mixed-use transfer floors, occupancy-specific egress, independent lift/service zones, water/fire pressure zones and service separation become increasingly important."},"ecofriendly":{"title":"Eco-friendly sustainable building","context":"Sustainable building archetype prioritising climate-responsive design, reduced operational demand, resource efficiency, healthy indoor conditions and evidence-based lifecycle performance.","planning":["Use orientation, massing, external shading, daylight and glare control before adding mechanical systems.","Assess natural-ventilation potential only where outdoor air quality, humidity, noise, security and climate make it viable.","Reserve roof/façade zones for maintainable solar systems, rainwater capture, green infrastructure and plant without assuming their yield.","Plan adaptable spaces, repair access, waste sorting and lifecycle replacement routes."],"structure":["Account for green roofs, water storage, PV arrays, shading devices, façade maintenance systems and additional dead/live loads.","Check wind uplift, drainage/ponding, attachment detailing, corrosion and maintenance access for roof/façade systems.","Assess embodied-carbon options only with verified quantities, environmental product data and a defined lifecycle boundary."],"services":["Develop a measured energy model for HVAC, lighting, plug loads, hot water and any on-site generation/storage.","Plan rainwater/greywater systems with treatment, separate plumbing, overflow, backflow prevention and maintenance controls where allowed.","Commission controls, sub-metering, indoor air quality and renewable systems; distinguish modeled from metered performance."],"site":["Study sun path, shade, wind, rainfall, flood/drainage, heat-island effects, vegetation, ecology and water availability.","Verify site soil and groundwater before green roofs, infiltration systems, trees or rainwater soakaways are specified.","Assess construction impacts, material sourcing and end-of-life/reuse pathways."],"life":["Ensure sustainability measures do not obstruct smoke ventilation, access, fire-service routes, escape paths or fire separation.","Review PV isolation, battery/fire separation, roof access, green-roof fire breaks and maintenance safety with qualified specialists."],"risks":["Passive ventilation and water reuse can fail if humidity, air quality, treatment, maintenance and user operation are not modelled.","Green roofs, tanks and PV add structural, waterproofing, drainage and wind-uplift demands.","Carbon or energy savings must be calculated from explicit baselines and verified system data, not assumed from the label."],"evidence":["Climate/weather file, energy baseline, occupancy and operating schedules.","Material quantities and verified environmental product/lifecycle data.","PV/thermal system design, water balance, drainage and maintenance plan.","Structural review of added loads and fire/electrical approval for energy-storage systems."],"storey_focus":"For taller sustainable buildings, test façade access and shading, wind-driven ventilation, vertical transport energy, water-pressure zoning, roof area per occupant and the maintainability of PV/green systems."},"civilprotection":{"title":"Civil protection & emergency logistics campus","context":"Civilian public-emergency campus for coordination, community shelter, first aid/clinic support, training and relief logistics. It excludes military-base, weapons, force-protection and combat-operational design.","planning":["Separate public coordination, training, shelter, first-aid, relief storage, loading, staff support and community welfare functions.","Define normal-operation and emergency-operation occupancy, duration, privacy, accessibility and service priorities.","Plan clear public arrival, ambulance/service access, relief vehicle circulation, pedestrian routes and safe assembly areas.","Provide storage, sorting, staging and distribution zones based on a verified relief-supply and operational schedule."],"structure":["Check occupancy and imposed loads for shelter halls, storage racks, relief goods, training spaces, roof plant and water storage.","Review robustness, wind/seismic resistance, flood exposure, foundations and maintainability for the defined hazard profile.","Identify spaces expected to remain usable after an event; resilience performance needs explicit criteria and design verification."],"services":["Define essential and non-essential loads, backup power, water storage/treatment, sanitation, communications and charging.","Plan emergency lighting, accessible toilets/showers, ventilation, wastewater, medical/first-aid support and equipment charging.","Document fuel/battery storage hazards and safe separation with qualified fire/electrical review."],"site":["Study flood depth/velocity, drainage, access routes, landslide/erosion where relevant, wind exposure and nearby hazard sources.","Verify that relief vehicle access, turning, staging and accessible pedestrian routes remain feasible during design-basis events.","Obtain local hazard, utility, soil and groundwater data; generic satellite context is not a resilience certification."],"life":["Develop an emergency occupancy and evacuation/shelter-in-place strategy with the competent civil authority.","Check fire compartments, alarm, suppression, emergency exits, accessible evacuation, crowd management and ambulance access.","Do not assume a shelter is safe for every hazard without hazard-specific shelter design and professional review."],"risks":["Ordinary building layouts may not remain functional during flood, cyclone, earthquake or prolonged utility outage.","Storage, battery/fuel, medical support and crowd occupancy can introduce distinct fire and operational risks.","Emergency capacity claims require a defined scenario, resource inventory, operating plan and verified utility autonomy."],"evidence":["Competent-authority brief, hazard scenarios, occupancy and shelter-duration requirements.","Relief inventory, storage/rack loads, logistics flow and vehicle schedule.","Resilience criteria, flood/geotechnical reports and utility continuity plan.","Fire, accessibility, public-health and emergency-operations approvals."],"storey_focus":"For multi-storey emergency facilities, assess accessible vertical movement, dependent-occupant evacuation, emergency power/water zoning, lift availability, refuge strategy and whether designated shelter functions are actually appropriate for the hazard."},"industrial":{"title":"Non-hazardous industrial building","context":"General non-hazardous production, workshop, storage or logistics building. Actual processes and equipment govern floor loads, clearances, ventilation, fire risk and utilities.","planning":["Map receiving, storage, production/workshop, dispatch, staff welfare, administration, maintenance and waste routes.","Define equipment footprints, lifting/handling routes, clear heights, loading docks, turning radii and future replacement access.","Separate pedestrian paths from material-handling and vehicle routes; provide safe maintenance clearances.","Confirm that the selected category is genuinely non-hazardous; special processes require a different professional assessment."],"structure":["Obtain vendor equipment loads, dynamic forces, anchorage, vibration and floor-flatness requirements before setting slab or foundation criteria.","Check rack/storage loads, forklifts, loading bays, roof-mounted plant, cranes/monorails if any and long-span roof actions.","Assess floor settlement, differential movement, fatigue/vibration where equipment demands it and the full lateral load path."],"services":["Design ventilation, dust/heat extraction, compressed air, electrical capacity, process water, drainage and lighting from the actual equipment schedule.","Coordinate fire detection/suppression, emergency isolation, backup systems and maintenance access based on process and stored materials.","Separate welfare/office services from production loads and provide isolation/lockout interfaces."],"site":["Study truck access, turning/queuing, loading, yards, stormwater, noise, dust, air emissions and neighbouring land-use effects.","Investigate soil bearing, settlement, groundwater and flood risk, especially beneath heavy equipment and storage areas.","Verify utility capacity, easements, environmental permits and safe pedestrian access."],"life":["Classify actual process and stored materials before selecting fire compartments, detection, suppression and hazardous-area measures.","Plan machine guarding, emergency stops, pedestrian/vehicle segregation, accessible escape and emergency response routes.","Do not treat the word 'non-hazardous' as a verified hazard classification; obtain process safety and fire review."],"risks":["Equipment loads and dynamic/vibration demands are not represented by a generic building floor plate.","Storage density, high-rack arrangements, combustible materials, dust or heat can change the fire/process risk classification.","Heavy vehicle movements and floor settlement may govern pavement/slab and foundation design."],"evidence":["Process flow, equipment vendor data, weights, operating speeds and foundation/anchorage requirements.","Storage inventory, rack layout, vehicle/forklift schedule and loading-dock requirements.","Fire/process risk review, environmental approvals and utility capacity.","Survey, geotechnical report, groundwater/flood and traffic/logistics study."],"storey_focus":"For multi-storey industrial use, verify that each floor is compatible with equipment mass, vibration, lifting/handling routes, fire separation and evacuation. Do not reuse a ground-floor slab assumption for elevated production or storage floors."}};
+ const BANDS=[{"key":"low","min":1,"max":5,"label":"1–5 storeys · low-rise screening band","note":"Prioritise site fit, ground/foundation evidence, direct access, stair and accessible circulation, roof exposure and clear egress. Lift requirements and fire access must still be checked against the adopted local rules; they are not inferred from this band."},{"key":"mid","min":6,"max":15,"label":"6–15 storeys · mid-rise screening band","note":"Add explicit vertical-circulation and lift-capacity studies, domestic/fire-water pressure zoning, riser continuity, wind/seismic drift assessment, fire-service access and floor-by-floor evacuation review."},{"key":"high","min":16,"max":30,"label":"16–30 storeys · high-rise screening band","note":"Require a coordinated lateral-system and dynamic-response design basis, drift/comfort checks, foundation/settlement analysis, lift zoning/capacity, smoke/fire strategy and staged construction/logistics planning."},{"key":"veryhigh","min":31,"max":60,"label":"31–60 storeys · very-tall screening band","note":"Plan specialist wind engineering, structural dynamics, core/lateral-system coordination, movement/settlement effects, vertical transport zoning, fire/evacuation strategy, water/pump zones and construction-method review."},{"key":"special","min":61,"max":100,"label":"61–100 storeys · specialist-height screening band","note":"This is a specialist-height project. Obtain project-specific wind and dynamic studies (including wind-tunnel testing where required), advanced structural/geotechnical review, fire and evacuation engineering, lift/transport simulation and independent multi-discipline peer review."}];
+ const COMMON_EVIDENCE=[
+  'Signed cadastral/topographic survey: boundary, levels, coordinates, access, easements and neighbouring constraints.',
+  'Site-specific geotechnical investigation: boreholes/CPT or SPT as appropriate, laboratory results, groundwater and interpreted design parameters.',
+  'Hazard and environmental basis: adopted wind/seismic parameters, flood/drainage, climate, noise and any site-specific hazard study.',
+  'Applicable authority basis: current adopted building/planning/fire/accessibility requirements, land use, setbacks, FAR, coverage and height limits.',
+  'Utility and operations evidence: confirmed water, sewer, electricity, telecoms, access, occupancy, equipment and maintenance requirements.'
+ ];
+ function bandFor(floors){return BANDS.find(b=>floors>=b.min&&floors<=b.max)||null;}
+ function list(items){return '<ul>'+items.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul>';}
+ function section(title,items,tag='SCREENING ITEMS'){
+  return '<section class="eng-bg-section"><div class="eng-bg-section-head"><h4>'+esc(title)+'</h4><span>'+esc(tag)+'</span></div>'+list(items)+'</section>';
+ }
+ function renderBlocked(host,message){
+  host.innerHTML='<div class="eng-bg-heading"><div><span class="eng-bg-eyebrow">PROJECT BACKGROUND ANALYSIS</span><h3>Analysis is currently blocked</h3><p>'+esc(message)+'</p></div><span class="eng-bg-status blocked">INPUT / ENGINE BLOCKED</span></div><div class="eng-bg-blocker">No missing value has been guessed. Correct the project type/storey input or restore the existing engineering engine; the existing calculation remains authoritative.</div>';
+ }
+ function render(){
+  const host=$('engProjectBackgroundAnalysis');if(!host)return;
+  const floorsRaw=$('engFloors')?.value??'';
+  const use=$('engUse')?.value||'residential';
+  const geometry=$('engGeometry')?.value||'rectangle';
+  const floors=Number(floorsRaw);
+  const p=PROFILES[use];
+  if(!p){renderBlocked(host,'The selected typology is not in the existing 13-type project selector. No fallback type has been substituted.');return;}
+  if(floorsRaw===''||!Number.isInteger(floors)||floors<1||floors>100){renderBlocked(host,'Enter a whole-number storey count from 1 to 100.');return;}
+  if((use==='duplex'&&floors<2)||(use==='triplex'&&floors<3)){renderBlocked(host,p.title+' requires at least '+(use==='duplex'?2:3)+' storeys in the existing selector.');return;}
+  const api=window.TERRAVEX_ENGINEERING_STUDIO;
+  if(!api||typeof api.makeAutoAssumptions!=='function'){renderBlocked(host,'The existing TERRAVEX_ENGINEERING_STUDIO API is not available. No independent replacement calculation has been attempted.');return;}
+  let a;
+  try{a=api.makeAutoAssumptions(floors,use,geometry);}catch(e){renderBlocked(host,String(e?.message||e));return;}
+  const band=bandFor(floors);
+  if(!band){renderBlocked(host,'No storey screening band is defined for this input.');return;}
+  const latest=typeof api.getLatest==='function'?api.getLatest():null;
+  const latestMatches=Boolean(latest&&Number(latest.floors)===floors&&latest.buildingUse===use);
+  const h=floors*Number(a.floorHeight);
+  const specific=[p.storey_focus,band.note];
+  const stats=[
+   ['PROJECT TYPE',p.title,'Selected from the existing project-type selector'],
+   ['STOREYS',String(floors),'User-entered input'],
+   ['STOREY SCREENING BAND',band.label,'Internal planning band only · not a legal height classification'],
+   ['CONCEPT HEIGHT',fmt(h,2)+' m','Storeys × typology floor-to-floor assumption'],
+   ['TYPICAL FLOOR PLATE',fmt(a.floorPlate,1)+' m²','Existing typology heuristic · not surveyed'],
+   ['AUTO SITE AREA',fmt(a.plotArea,1)+' m²','Derived from floor plate and assumed coverage']
+  ];
+  const meta='<div class="eng-bg-meta">'+stats.map(s=>'<div><small>'+esc(s[0])+'</small><b>'+esc(s[1])+'</b><span>'+esc(s[2])+'</span></div>').join('')+'</div>';
+  const status=latestMatches?'BASE CONCEPT CALCULATED · SCREENING ONLY':'BACKGROUND PROFILE ACTIVE · BASE CALCULATION PENDING';
+  const scope='<div class="eng-bg-scope"><b>ANALYSIS BASIS</b><span>'+esc(p.context)+'</span><p>Typology guidance is generated from the selected project type and storey count. The plot/floor-plate/height values above come from the existing Terravex typology heuristic. They are assumptions, not measurements, verified code limits or structural results.</p><div class="eng-bg-status-row"><span>13 / 13 EXISTING TYPES COVERED</span><span>NO SITE INVESTIGATION IMPORTED</span><span>NO STRUCTURAL SOLVER RUN</span></div></div>';
+  const specialRisks=p.risks.concat(specific);
+  const evidence=p.evidence.concat(COMMON_EVIDENCE);
+  const boundaries=[
+   'Soil profile, allowable bearing pressure, settlement, liquefaction, groundwater and pile capacity: REQUIRES_EXTERNAL_DATA.',
+   'Structural members, reinforcement, wind/seismic response, drift, diaphragm, connections and foundations: REQUIRES_PROFESSIONAL_REVIEW.',
+   'Fire engineering, accessibility, occupancy classification and local code compliance: REQUIRES_PROFESSIONAL_REVIEW.',
+   'Detailed MEP sizing, energy performance, cost/market rates, construction BOQ and permit drawings: NOT CALCULATED by this background profile.'
+  ];
+  host.innerHTML='<div class="eng-bg-heading"><div><span class="eng-bg-eyebrow">PROJECT BACKGROUND ANALYSIS / DYNAMIC TYPOLOGY SCREEN</span><h3>'+esc(p.title)+' · '+floors+' storeys</h3><p>Profile changes with the existing PROJECT TYPE & STOREY INPUT controls.</p></div><span class="eng-bg-status">'+esc(status)+'</span></div>'+
+   meta+scope+
+   '<div class="eng-bg-grid">'+
+    section('01 · Functional planning & adjacency',p.planning)+
+    section('02 · Structural system & storey implications',p.structure,'NO MEMBER DESIGN')+
+    section('03 · Building services & utilities',p.services)+
+    section('04 · Site, soil & environment',p.site,'SITE EVIDENCE REQUIRED')+
+    section('05 · Fire, access & life safety',p.life,'PROFESSIONAL REVIEW')+
+    section('06 · Typology-specific risk register',specialRisks,'ISSUES TO RESOLVE')+
+   '</div>'+
+   '<div class="eng-bg-band"><div><small>STOREY-DEPENDENT BACKGROUND</small><h4>'+esc(band.label)+'</h4></div><p>'+esc(band.note)+'</p></div>'+
+   '<div class="eng-bg-evidence">'+section('07 · Minimum evidence package before design development',evidence,'NOT SUPPLIED / NOT VERIFIED')+'</div>'+
+   '<div class="eng-bg-boundaries"><b>EXACT STATUS & ACCEPTANCE BOUNDARY</b>'+list(boundaries)+'<small>Background profile status: IMPLEMENTED AS TYPOLOGY SCREENING ONLY. It is not a verified structural, geotechnical, fire, code, BIM or construction design.</small></div>';
+ }
+ let timer=0;
+ function queue(){if(timer)clearTimeout(timer);timer=setTimeout(()=>{timer=0;render();},260);}
+ function init(){
+  if(!$('page-engineering')||!$('engProjectBackgroundAnalysis'))return;
+  ['engFloors','engUse','engGeometry','engLayoutStyle'].forEach(id=>{
+   const e=$(id);if(e){e.addEventListener('input',queue);e.addEventListener('change',queue);}
+  });
+  ['engRunScenario','engCalculate','engReset'].forEach(id=>$(id)?.addEventListener('click',()=>setTimeout(render,280)));
+  render();
+ }
+ window.TERRAVEX_PROJECT_BACKGROUND_ANALYSIS={
+  release:'v55',
+  coverage:Object.keys(PROFILES),
+  render,
+  getProfile:key=>PROFILES[key]||null,
+  getStoreyBand:bandFor
+ };
+ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init,{once:true});else init();
+})();
+
+/* TERRAVEX v56 · Global Engineering Knowledge Library (additive, existing Engineering Studio only).
+ * Metadata-first reference registry. No copyrighted textbook or standards content is copied or ingested.
+ * Offline search is keyword/metadata based; semantic embeddings and remote full-text retrieval are not connected.
+ */
+(()=>{'use strict';
+ const $=id=>document.getElementById(id);
+ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ const STORE_KEY='terravex.engineering.knowledge.v1';
+ const DISCIPLINES=[
+  ['civil-structural','Civil & Structural Engineering'],['architecture-building','Architectural & Building Engineering'],['mechanical-automotive','Mechanical & Automotive Engineering'],['electrical-electronic','Electrical & Electronic Engineering'],['computer-software-ai','Computer, Software & AI Engineering'],['chemical-process','Chemical & Process Engineering'],['aerospace-aeronautical','Aerospace & Aeronautical Engineering'],['marine-naval','Marine & Naval Engineering'],['industrial-manufacturing','Industrial & Manufacturing Engineering'],['materials-metallurgical','Materials & Metallurgical Engineering'],['environmental-water','Environmental & Water Engineering'],['geotechnical-geological','Geotechnical & Geological Engineering'],['mining-petroleum','Mining & Petroleum Engineering'],['energy-nuclear','Energy & Nuclear Engineering'],['biomedical','Biomedical Engineering'],['agricultural','Agricultural Engineering'],['transportation-infrastructure','Transportation & Infrastructure Engineering'],['robotics-mechatronics','Robotics, Mechatronics & Automation'],['math-physics','Mathematics, Physics & Applied Engineering Sciences']
+ ];
+ const D=Object.fromEntries(DISCIPLINES);
+ const SOURCES=[
+  {id:'openstax-up1',type:'textbook',title:'University Physics Volume 1',authors:'William Moebs; Samuel J. Ling; Jeff Sanny',publisher:'OpenStax / Rice University',edition:'Volume 1; no edition label stated on source page',year:'2016-09-19',url:'https://openstax.org/books/university-physics-volume-1/pages/preface',license:'CC BY-NC-SA 4.0; prior written permission is required before LLM / generative-AI ingestion',access:'Free web/PDF access; title-specific terms apply',disciplines:['math-physics','mechanical-automotive','civil-structural','electrical-electronic','robotics-mechatronics','aerospace-aeronautical'],tags:['mechanics','dynamics','energy','waves','oscillations','physics','electromagnetism'],summary:'Calculus-based university physics reference. Metadata and the source link only; no textbook text, figures or problem sets are imported.',verification:'VERIFIED_METADATA_ONLY',rights:'DO_NOT_INGEST_TO_AI_WITHOUT_PRIOR_WRITTEN_PERMISSION',chapters:[],lastVerified:'2026-11-27'},
+  {id:'openstax-up2',type:'textbook',title:'University Physics Volume 2',authors:'Samuel J. Ling; William Moebs; Jeff Sanny',publisher:'OpenStax / Rice University',edition:'Volume 2; no edition label stated on source page',year:'2016-10-06',url:'https://openstax.org/books/university-physics-volume-2/pages/preface',license:'CC BY-NC-SA 4.0; prior written permission is required before LLM / generative-AI ingestion',access:'Free web/PDF access; title-specific terms apply',disciplines:['math-physics','electrical-electronic','mechanical-automotive','energy-nuclear','chemical-process'],tags:['thermodynamics','electricity','magnetism','circuits','heat','physics'],summary:'Calculus-based treatment including thermodynamics, electricity and magnetism. Metadata link only; no source text imported.',verification:'VERIFIED_METADATA_ONLY',rights:'DO_NOT_INGEST_TO_AI_WITHOUT_PRIOR_WRITTEN_PERMISSION',chapters:[],lastVerified:'2026-11-27'},
+  {id:'openstax-calculus1',type:'textbook',title:'Calculus Volume 1',authors:'Gilbert Strang; Edwin “Jed” Herman',publisher:'OpenStax / Rice University',edition:'Volume 1; no edition label stated on source page',year:'2016-03-30',url:'https://openstax.org/books/calculus-volume-1/pages/preface',license:'CC BY-NC-SA 4.0; prior written permission is required before LLM / generative-AI ingestion',access:'Free web/PDF access; title-specific terms apply',disciplines:['math-physics','civil-structural','mechanical-automotive','electrical-electronic','chemical-process','aerospace-aeronautical','robotics-mechatronics'],tags:['calculus','derivatives','integration','differential equations','mathematics','numerical methods'],summary:'Calculus fundamentals. Only verified table-of-contents labels are indexed below; no textbook prose is extracted.',verification:'VERIFIED_METADATA_AND_TOC',rights:'DO_NOT_INGEST_TO_AI_WITHOUT_PRIOR_WRITTEN_PERMISSION',chapters:['Functions and Graphs','Limits','Derivatives','Applications of Derivatives','Integration','Applications of Integration'],lastVerified:'2026-11-27'},
+  {id:'openstax-chem2e',type:'textbook',title:'Chemistry 2e',authors:'Paul Flowers; Klaus Theopold; Richard Langley; William R. Robinson',publisher:'OpenStax / Rice University',edition:'Second edition (2e)',year:'2019-02-14',url:'https://openstax.org/books/chemistry-2e/pages/preface',license:'CC BY-NC-SA 4.0; prior written permission is required before LLM / generative-AI ingestion',access:'Free web/PDF access; title-specific terms apply',disciplines:['chemical-process','materials-metallurgical','environmental-water','biomedical','energy-nuclear','agricultural'],tags:['chemistry','chemical reactions','materials','thermochemistry','electrochemistry'],summary:'General chemistry foundations relevant to process, materials, environmental and biomedical engineering. Metadata only.',verification:'VERIFIED_METADATA_ONLY',rights:'DO_NOT_INGEST_TO_AI_WITHOUT_PRIOR_WRITTEN_PERMISSION',chapters:[],lastVerified:'2026-11-27'},
+  {id:'mit-ocw',type:'course-collection',title:'MIT OpenCourseWare — Engineering & Science course materials',authors:'Course instructors vary by subject and offering',publisher:'Massachusetts Institute of Technology',edition:'Per-course syllabus, notes, assignments and publication revision',year:'Continuously updated collection; check individual course',url:'https://ocw.mit.edu/',license:'CC BY-NC-SA 4.0 is the stated OCW reuse licence; third-party course-pack/readings and excluded items are not covered',access:'Free course-material browsing; not university credit',disciplines:['civil-structural','architecture-building','mechanical-automotive','electrical-electronic','computer-software-ai','chemical-process','aerospace-aeronautical','industrial-manufacturing','materials-metallurgical','math-physics','robotics-mechatronics'],tags:['university curricula','lecture notes','assignments','mechanics','materials','systems','engineering design'],summary:'Course-level curriculum and teaching-material index. Reuse must follow MIT attribution, non-commercial and share-alike terms plus each item’s exclusions.',verification:'VERIFIED_COLLECTION_TERMS',rights:'PER_COURSE_AND_ITEM_REVIEW',chapters:[],lastVerified:'2026-11-27'},
+  {id:'open-textbook-library',type:'book-collection',title:'Open Textbook Library',authors:'Authors vary by book',publisher:'University of Minnesota / Open Education Network',edition:'Per-title edition and revision',year:'Collection; check each book record',url:'https://open.umn.edu/opentextbooks/books',license:'Per-title open licence; collection accepts CC and GNU licences other than CC NoDerivatives; verify each title',access:'Open full-book downloads when available',disciplines:['civil-structural','architecture-building','mechanical-automotive','electrical-electronic','computer-software-ai','chemical-process','industrial-manufacturing','materials-metallurgical','environmental-water','math-physics'],tags:['open textbooks','engineering education','chapter indexing','OER'],summary:'Discovery catalogue rather than a single textbook. Record each selected title, named author, edition, year and licence separately before reuse.',verification:'VERIFIED_COLLECTION_CRITERIA',rights:'PER_TITLE_LICENCE_REQUIRED',chapters:[],lastVerified:'2026-11-27'},
+  {id:'engineering-libretexts',type:'book-collection',title:'Engineering LibreTexts',authors:'Chapter and book authors vary',publisher:'LibreTexts',edition:'Per-page / per-book revision',year:'Continuously updated; check page history',url:'https://eng.libretexts.org/',license:'Per-page licence and third-party content vary; inspect the individual page licence and attribution before reuse',access:'Open web reading for many pages',disciplines:['civil-structural','mechanical-automotive','electrical-electronic','chemical-process','materials-metallurgical','environmental-water','geotechnical-geological','industrial-manufacturing','math-physics'],tags:['engineering textbooks','mechanics','materials','transport','fluids','thermodynamics','process engineering'],summary:'Chapter-level discovery source. No blanket licence is assumed; keep each page’s authorship and rights record.',verification:'VERIFIED_PORTAL_ONLY',rights:'PER_PAGE_LICENCE_REVIEW',chapters:[],lastVerified:'2026-11-27'},
+  {id:'nasa-ntrs',type:'research-repository',title:'NASA Technical Reports Server (NTRS)',authors:'NASA and funded research authors; record-specific',publisher:'National Aeronautics and Space Administration',edition:'Report / paper / dataset record version',year:'Continuously updated repository',url:'https://ntrs.nasa.gov/',license:'Publicly available subset plus registered records; item-level copyright and reuse terms must be checked',access:'Public metadata and many full-text records',disciplines:['aerospace-aeronautical','mechanical-automotive','materials-metallurgical','computer-software-ai','robotics-mechatronics','energy-nuclear','math-physics'],tags:['aerodynamics','flight','propulsion','structures','materials','space systems','research data'],summary:'NASA-funded or NASA-created technical literature, reports, papers, images and technical media. Repository presence is not a blanket reuse licence.',verification:'VERIFIED_REPOSITORY_SCOPE',rights:'ITEM_LEVEL_RIGHTS_REVIEW',chapters:[],lastVerified:'2026-11-27'},
+  {id:'nist-publications',type:'technical-publication-index',title:'NIST Publications',authors:'NIST authors and co-authors; record-specific',publisher:'National Institute of Standards and Technology',edition:'Publication series / individual paper edition',year:'Continuously updated index',url:'https://www.nist.gov/publications',license:'Public access policy applies; some records link to publisher-controlled/paywalled works; inspect item rights',access:'Metadata; accessible manuscripts where available',disciplines:['materials-metallurgical','architecture-building','civil-structural','electrical-electronic','computer-software-ai','industrial-manufacturing','chemical-process','biomedical','math-physics'],tags:['measurement','materials','metrology','building science','cybersecurity','manufacturing','standards research'],summary:'Authoritative NIST publication index; not every linked publication is open full text.',verification:'VERIFIED_REPOSITORY_SCOPE',rights:'ITEM_LEVEL_RIGHTS_REVIEW',chapters:[],lastVerified:'2026-11-27'},
+  {id:'usace-engineer-manuals',type:'engineering-manual-collection',title:'USACE Engineer Manuals and official publications',authors:'U.S. Army Corps of Engineers; manual authoring offices vary',publisher:'Headquarters, U.S. Army Corps of Engineers',edition:'Use current listed publication number, issue date and latest review',year:'Continuously maintained official repository',url:'https://www.publications.usace.army.mil/USACE-Publications/Engineer-Manuals/',license:'Publicly accessible official government documents; confirm document-specific notice and third-party content before redistribution',access:'Official PDF repository',disciplines:['civil-structural','geotechnical-geological','environmental-water','materials-metallurgical','industrial-manufacturing','transportation-infrastructure','chemical-process'],tags:['geotechnical investigations','foundations','water systems','coastal engineering','construction quality','structural monitoring'],summary:'Official Engineer Manual index. Individual manual dates and revisions matter; older manuals must not be assumed current.',verification:'VERIFIED_OFFICIAL_REPOSITORY',rights:'DOCUMENT_REVISION_AND_RIGHTS_CHECK',chapters:[],lastVerified:'2026-11-27'},
+  {id:'usace-hec',type:'technical-manual-collection',title:'USACE Hydrologic Engineering Center publications',authors:'Hydrologic Engineering Center authors; record-specific',publisher:'U.S. Army Corps of Engineers — Hydrologic Engineering Center',edition:'Per-manual / software version',year:'Continuously maintained catalogue',url:'https://www.hec.usace.army.mil/publications/hec.aspx',license:'Downloadable official technical publications; verify item-specific notices and software version/licence',access:'Public documents and software documentation',disciplines:['environmental-water','civil-structural','transportation-infrastructure','geotechnical-geological','agricultural'],tags:['hydrology','hydraulics','flood modelling','reservoirs','water resources','HEC-RAS','HEC-HMS'],summary:'Hydrologic engineering software documentation, procedures, reports and training publications; model inputs and boundary conditions still require local validation.',verification:'VERIFIED_OFFICIAL_REPOSITORY',rights:'ITEM_AND_SOFTWARE_VERSION_CHECK',chapters:[],lastVerified:'2026-11-27'},
+  {id:'fhwa-hydraulics',type:'technical-manual-and-software',title:'FHWA Hydraulic Engineering publications and software',authors:'Federal Highway Administration and named technical authors',publisher:'U.S. Department of Transportation — FHWA',edition:'Per-publication / software release',year:'Per record',url:'https://www.fhwa.dot.gov/engineering/hydraulics/software.cfm',license:'FHWA software at this index is stated as public domain; third-party software and linked documents may have separate terms',access:'Public downloads; external tool terms may differ',disciplines:['civil-structural','transportation-infrastructure','environmental-water','geotechnical-geological'],tags:['bridge hydraulics','culverts','drainage','scour','river engineering','highways'],summary:'FHWA identifies software responsibility and independent cross-check obligations. Tool output is not proof of correct application.',verification:'VERIFIED_OFFICIAL_SCOPE',rights:'FHWA_SOFTWARE_PUBLIC_DOMAIN_THIRD_PARTY_EXCEPTIONS',chapters:[],lastVerified:'2026-11-27'},
+  {id:'usgs-pubs',type:'research-repository',title:'USGS Publications Warehouse',authors:'U.S. Geological Survey authors and co-authors; record-specific',publisher:'U.S. Geological Survey',edition:'Report series / journal / book chapter version',year:'More than a century of indexed publications',url:'https://pubs.usgs.gov/',license:'USGS-authored publications are generally provided free; third-party publications in the catalogue may require subscription or purchase',access:'Public authoritative catalogue; full text varies',disciplines:['geotechnical-geological','environmental-water','mining-petroleum','energy-nuclear','civil-structural','agricultural'],tags:['geology','hydrogeology','earth science','minerals','water resources','natural hazards'],summary:'Authoritative index for USGS peer-reviewed scientific publications. Not every cited third-party item has free full text.',verification:'VERIFIED_REPOSITORY_SCOPE',rights:'USGS_VS_THIRD_PARTY_ITEM_CHECK',chapters:[],lastVerified:'2026-11-27'},
+  {id:'doe-osti',type:'research-repository',title:'DOE Office of Scientific and Technical Information (OSTI.GOV)',authors:'DOE-funded researchers and organisations; record-specific',publisher:'U.S. Department of Energy — Office of Scientific and Technical Information',edition:'Report / paper / dataset / software version',year:'75+ years of indexed R&D; continuously updated',url:'https://www.osti.gov/',license:'Public discovery and public-access records; article, dataset and software rights remain item-specific',access:'Public metadata and many open research outputs',disciplines:['energy-nuclear','materials-metallurgical','chemical-process','electrical-electronic','mechanical-automotive','computer-software-ai','environmental-water','industrial-manufacturing','math-physics'],tags:['energy','nuclear','materials','battery','renewables','computational science','process systems'],summary:'DOE research repository for reports, papers, datasets, software, patents and theses. Use record-level rights and version details.',verification:'VERIFIED_REPOSITORY_SCOPE',rights:'ITEM_LEVEL_RIGHTS_REVIEW',chapters:[],lastVerified:'2026-11-27'},
+  {id:'nrel-pubs',type:'research-repository',title:'National Renewable Energy Laboratory Publications',authors:'NREL researchers and collaborators; record-specific',publisher:'National Renewable Energy Laboratory',edition:'Technical report / paper revision',year:'Continuously updated; recent publications indexed',url:'https://nrel.sitefinity.cloud/research/publications',license:'Full text when available; individual publisher and report rights must be checked',access:'Citations and full text where available',disciplines:['energy-nuclear','electrical-electronic','mechanical-automotive','materials-metallurgical','environmental-water','computer-software-ai','industrial-manufacturing','agricultural'],tags:['solar','wind','storage','grid','energy systems','manufacturing','geothermal','hydrogen'],summary:'Research publications covering renewable energy, grid integration, storage and related technologies.',verification:'VERIFIED_REPOSITORY_SCOPE',rights:'ITEM_LEVEL_RIGHTS_REVIEW',chapters:[],lastVerified:'2026-11-27'},
+  {id:'iaea-standards',type:'safety-standard-collection',title:'IAEA Safety Standards and Nuclear Security Series',authors:'International Atomic Energy Agency; technical committees and named contributors',publisher:'International Atomic Energy Agency',edition:'Use publication number, revision and current collection entry',year:'Continuously updated collection',url:'https://nucleus-apps.iaea.org/nss-oui/collections/PublishedCollections',license:'Public PDF/e-version access for the cited collection; reproduction and item rights must be checked',access:'Online e-versions and PDF access',disciplines:['energy-nuclear','chemical-process','materials-metallurgical','environmental-water','civil-structural','computer-software-ai'],tags:['nuclear safety','radiation protection','safety case','materials','risk analysis'],summary:'Safety fundamentals, requirements and guides. They are not substitutes for national nuclear regulator requirements or facility-specific licensing.',verification:'VERIFIED_COLLECTION_ACCESS',rights:'PUBLIC_ACCESS_REUSE_CHECK',chapters:[],lastVerified:'2026-11-27'},
+  {id:'imo-publications',type:'licensed-standard-and-manual-collection',title:'IMO Publications and ePublications',authors:'International Maritime Organization; committee and expert contributors',publisher:'International Maritime Organization',edition:'Current publication list gives title-specific edition and year',year:'Continuously updated; item edition required',url:'https://www.imo.org/en/publications/pages/home.aspx',license:'IMO sales publications are copyrighted; purchase or written permission is required for reuse/reproduction',access:'Official catalogue; digital purchase/subscription',disciplines:['marine-naval','transportation-infrastructure','environmental-water','mechanical-automotive','electrical-electronic','chemical-process'],tags:['ship design','maritime safety','MARPOL','navigation','machinery','marine pollution'],summary:'Official international maritime publication catalogue. Current edition must be checked before relying on a code or convention.',verification:'VERIFIED_COPYRIGHT_POLICY_AND_CATALOGUE',rights:'REQUIRES_LICENSE',chapters:[],lastVerified:'2026-11-27'},
+  {id:'faa-guidance',type:'technical-guidance-collection',title:'FAA Advisory Circulars, Orders and technical guidance',authors:'Federal Aviation Administration; issuing office per document',publisher:'U.S. Federal Aviation Administration',edition:'Current advisory circular / order revision',year:'Per document; current index maintained',url:'https://www.faa.gov/guidance',license:'Government guidance access; check the exact document for reproduction rights and legal status',access:'Current searchable guidance index',disciplines:['aerospace-aeronautical','transportation-infrastructure','mechanical-automotive','electrical-electronic','computer-software-ai'],tags:['aircraft','airworthiness','airport design','avionics','flight safety'],summary:'FAA guidance page states Advisory Circulars are generally non-regulatory unless incorporated by reference; do not label guidance as law.',verification:'VERIFIED_OFFICIAL_GUIDANCE_SCOPE',rights:'DOCUMENT_STATUS_AND_RIGHTS_CHECK',chapters:[],lastVerified:'2026-11-27'},
+  {id:'fda-medical-guidance',type:'regulatory-guidance-collection',title:'FDA Medical Device Guidance Documents',authors:'U.S. Food and Drug Administration; issuing centre per document',publisher:'U.S. Food and Drug Administration',edition:'Current guidance revision; check document history',year:'Continuously updated index',url:'https://www.fda.gov/medical-devices/device-advice-comprehensive-regulatory-assistance/guidance-documents-medical-devices-and-radiation-emitting-products',license:'Public guidance access; item-level rights apply. Guidance describes FDA policy/interpretation and is not itself binding law',access:'Public searchable index',disciplines:['biomedical','computer-software-ai','electrical-electronic','materials-metallurgical','industrial-manufacturing'],tags:['medical devices','device software','verification','validation','risk management','biocompatibility'],summary:'Use alongside binding statutes, regulations, recognized consensus standards and jurisdiction-specific regulatory advice.',verification:'VERIFIED_OFFICIAL_GUIDANCE_SCOPE',rights:'DOCUMENT_STATUS_AND_RIGHTS_CHECK',chapters:[],lastVerified:'2026-11-27'},
+  {id:'fao-irrigation',type:'technical-publication-collection',title:'FAO Irrigation and Agricultural Water Management publications',authors:'Food and Agriculture Organization authors and contributors; record-specific',publisher:'Food and Agriculture Organization of the United Nations',edition:'Per-publication edition / year',year:'Collection; individual records show issue year',url:'https://www.fao.org/land-water/water/agricultural-water-management/irrigation/en',license:'FAO publication terms vary by item; inspect the exact publication rights and required attribution',access:'Publication pages and selected free reports',disciplines:['agricultural','environmental-water','civil-structural','energy-nuclear','industrial-manufacturing'],tags:['irrigation','water productivity','agricultural pumps','solar irrigation','soil-water'],summary:'Agricultural water use, irrigation systems and water-productivity literature. Site data and local agronomic practices remain necessary.',verification:'VERIFIED_COLLECTION_SCOPE',rights:'PER_ITEM_RIGHTS_REVIEW',chapters:[],lastVerified:'2026-11-27'},
+  {id:'niosh-mining',type:'research-repository',title:'NIOSH Mining Program research and publications',authors:'NIOSH Mining Program authors; report-specific',publisher:'U.S. Centers for Disease Control and Prevention — NIOSH',edition:'Publication number / report revision',year:'Continuously updated research catalogue',url:'https://www.cdc.gov/niosh/mining/about/',license:'Public research pages and reports; verify publication-level rights and third-party figures',access:'Public research and report pages',disciplines:['mining-petroleum','geotechnical-geological','mechanical-automotive','electrical-electronic','computer-software-ai','industrial-manufacturing','materials-metallurgical'],tags:['mine safety','ground stress','dust','ventilation','mine machinery','occupational health'],summary:'Mining safety and health research, including geotechnical stress and equipment-related topics. Not a mine design code.',verification:'VERIFIED_RESEARCH_PROGRAM_SCOPE',rights:'ITEM_LEVEL_RIGHTS_REVIEW',chapters:[],lastVerified:'2026-11-27'},
+  {id:'bn-bnc-2020',type:'building-code',title:'Bangladesh National Building Code 2020 (BNBC 2020)',authors:'Government of Bangladesh; technical authorship as stated in the official publication',publisher:'Ministry of Housing and Public Works / Government of Bangladesh',edition:'2020 Gazette edition; check amendments and authority notices',year:'2020',url:'https://www.dpp.gov.bd/bgpress/index.php/document/get_extraordinary/39201',license:'Official gazette/publication access; app does not assume unrestricted reproduction rights; verify official terms and amendments',access:'Official Gazette link; HBRI resource also referenced in app',disciplines:['civil-structural','architecture-building','geotechnical-geological','transportation-infrastructure','electrical-electronic','environmental-water'],tags:['building code','Bangladesh','structural design basis','fire','planning','loads'],summary:'Bangladesh jurisdiction reference. A code edition must be checked against amendments, local authority requirements and project applicability before design use.',verification:'VERIFIED_EXISTING_APP_REFERENCE_LINK',rights:'OFFICIAL_TEXT_REUSE_AND_CURRENTNESS_CHECK',chapters:[],lastVerified:'2026-11-27'},
+  {id:'astm-standards',type:'licensed-standards-catalogue',title:'ASTM International Standards and Technical Publications',authors:'Committee authors vary by standard',publisher:'ASTM International',edition:'Standard designation and current revision required',year:'Per standard',url:'https://www.astm.org/',license:'Copyrighted standards, test methods, journals, books and manuals; permissions/licences required for reproduction',access:'Catalogue; purchase/subscription and permissions',disciplines:['materials-metallurgical','civil-structural','mechanical-automotive','chemical-process','industrial-manufacturing','biomedical'],tags:['material testing','concrete','steel','polymers','corrosion','quality control'],summary:'Standards catalogue and source-of-truth for the exact purchased standard. Do not store or reproduce standard clauses without permission.',verification:'VERIFIED_COPYRIGHT_POLICY',rights:'REQUIRES_LICENSE',chapters:[],lastVerified:'2026-11-27'},
+  {id:'asme-codes',type:'licensed-code-catalogue',title:'ASME Codes, Standards and technical publications',authors:'ASME committees; named contributors per document',publisher:'The American Society of Mechanical Engineers',edition:'Code / standard edition, addenda and errata required',year:'Per code edition',url:'https://www.asme.org/codes-standards/publications-information',license:'Copyrighted standards and publications; purchase and reproduction permission terms apply',access:'Official catalogue; licensed/purchased access',disciplines:['mechanical-automotive','chemical-process','energy-nuclear','materials-metallurgical','industrial-manufacturing','marine-naval'],tags:['pressure vessels','piping','boilers','mechanical design','manufacturing','nuclear components'],summary:'Use exact current code edition, addenda and interpretations; do not infer a design rule from a catalogue record.',verification:'VERIFIED_COPYRIGHT_AND_CATALOGUE',rights:'REQUIRES_LICENSE',chapters:[],lastVerified:'2026-11-27'},
+  {id:'ieee-standards',type:'licensed-standards-catalogue',title:'IEEE Standards Association',authors:'IEEE standards working groups; committee authorship varies',publisher:'IEEE Standards Association',edition:'Standard designation, amendment and year required',year:'Per standard',url:'https://standards.ieee.org/access-standards/',license:'IEEE owns copyright; selected GET/Reading Room items may be read under specific terms; redistribution requires permission',access:'Purchase, subscription and selected free reading pathways',disciplines:['electrical-electronic','computer-software-ai','robotics-mechatronics','biomedical','industrial-manufacturing','transportation-infrastructure'],tags:['electrical systems','communications','cybersecurity','robotics','medical device communication','AI'],summary:'Standards discovery and access options. Free-to-read availability does not imply free redistribution or bulk ingestion.',verification:'VERIFIED_ACCESS_AND_COPYRIGHT_SCOPE',rights:'ITEM_LEVEL_ACCESS_AND_REUSE_REVIEW',chapters:[],lastVerified:'2026-11-27'},
+  {id:'iso-standards',type:'licensed-standards-catalogue',title:'ISO Standards and Online Browsing Platform',authors:'ISO technical committees; authoring groups vary',publisher:'International Organization for Standardization',edition:'Exact ISO designation and current edition required',year:'Per standard',url:'https://www.iso.org/standards.html',license:'ISO standards are copyrighted; the Online Browsing Platform provides limited previews; purchased files carry copyright terms',access:'Catalogue and limited preview; purchase for full text',disciplines:['civil-structural','architecture-building','mechanical-automotive','electrical-electronic','computer-software-ai','chemical-process','industrial-manufacturing','materials-metallurgical','environmental-water','biomedical','transportation-infrastructure'],tags:['quality management','environment','safety','materials','manufacturing','information security'],summary:'International standard catalogue. National adoption, local law and contract applicability must be checked separately.',verification:'VERIFIED_COPYRIGHT_AND_ACCESS_SCOPE',rights:'REQUIRES_LICENSE',chapters:[],lastVerified:'2026-11-27'},
+  {id:'asce-standards',type:'licensed-standards-catalogue',title:'ASCE Standards and technical publications',authors:'ASCE standards committees; authorship per document',publisher:'American Society of Civil Engineers',edition:'Exact designation, edition, supplements and errata required',year:'Per publication',url:'https://www.asce.org/publications-and-news/asce-standards',license:'Copyrighted standards and publications; licensed access/reproduction rules apply',access:'Catalogue and purchased/subscription access',disciplines:['civil-structural','geotechnical-geological','environmental-water','transportation-infrastructure','architecture-building'],tags:['structural loads','civil infrastructure','geotechnical','water resources','resilience'],summary:'Professional civil engineering standards catalogue. No code coefficients or clauses are copied into this app.',verification:'VERIFIED_CATALOGUE_LINK',rights:'REQUIRES_LICENSE',chapters:[],lastVerified:'2026-11-27'},
+  {id:'epa-research',type:'research-and-guidance-collection',title:'U.S. EPA research and technical resources',authors:'U.S. Environmental Protection Agency; programme and report authors vary',publisher:'U.S. Environmental Protection Agency',edition:'Individual report or guidance revision',year:'Per record',url:'https://www.epa.gov/research',license:'Public agency material with item-specific rights and third-party content exceptions',access:'Public resource index and linked reports',disciplines:['environmental-water','chemical-process','civil-structural','agricultural','biomedical','materials-metallurgical'],tags:['water quality','wastewater','air pollution','environmental risk','contaminants','process safety'],summary:'Environmental research and guidance index. Regulatory requirements and local permits must be checked separately.',verification:'VERIFIED_OFFICIAL_PORTAL',rights:'ITEM_LEVEL_RIGHTS_REVIEW',chapters:[],lastVerified:'2026-11-27'}
+ ];
+ const FORMULAS=[
+  {id:'newton2',title:'Newton’s second law',expression:'ΣF = m a',discipline:'mechanical-automotive',units:'ΣF: N · m: kg · a: m/s²',assumptions:'Use a consistent inertial reference frame; mass is constant for this form.',limits:'A vector equation. Distributed, rotational, relativistic and variable-mass systems need the appropriate extended formulation.',tags:['dynamics','force','mechanical','motion','structural'],sources:['openstax-up1','mit-ocw']},
+  {id:'kinetic',title:'Translational kinetic energy',expression:'Eₖ = ½ m v²',discipline:'math-physics',units:'E: J · m: kg · v: m/s',assumptions:'Classical translational speed; v must be in m/s.',limits:'Not a recoverable electrical-energy prediction; conversion, braking, tyre/road and mechanical losses are separate.',tags:['energy','kinetic','vehicle','rail','mechanical','transport'],sources:['openstax-up1']},
+  {id:'stress',title:'Average axial normal stress',expression:'σ = F / A',discipline:'civil-structural',units:'σ: Pa · F: N · A: m²',assumptions:'Centric axial force and a stated effective section area; average stress over the section.',limits:'Does not resolve local stress concentrations, bending, shear, buckling, stability or design resistance.',tags:['stress','materials','structural','mechanical','solid mechanics'],sources:['engineering-libretexts','mit-ocw']},
+  {id:'strain',title:'Engineering normal strain',expression:'ε = ΔL / L₀',discipline:'materials-metallurgical',units:'Dimensionless; ΔL and L₀ in the same length unit',assumptions:'Reference length is defined and deformation measurement is consistent.',limits:'Engineering strain is not logarithmic strain; local strain gradients require a field/continuum description.',tags:['strain','deformation','materials','structural','mechanical'],sources:['engineering-libretexts','mit-ocw']},
+  {id:'hooke',title:'Uniaxial linear-elastic Hooke relation',expression:'σ = E ε',discipline:'materials-metallurgical',units:'σ: Pa · E: Pa · ε: dimensionless',assumptions:'Small-strain, one-dimensional linear-elastic response with constant E over the range considered.',limits:'Not applicable after yielding or where creep, plasticity, anisotropy, damage or temperature dependence controls.',tags:['elasticity','materials','structural','mechanical'],sources:['engineering-libretexts','nist-publications']},
+  {id:'effective-stress',title:'Terzaghi effective-stress relation (saturated soil)',expression:'σ′ = σ − u',discipline:'geotechnical-geological',units:'σ′, σ, u: Pa or kPa, all on the same basis',assumptions:'Saturated soil continuum using the conventional compressive-positive sign convention and consistent total/pore pressure definition.',limits:'Unsaturated soils, suction, anisotropy, transient seepage and complex stress states require extended constitutive/hydraulic treatment.',tags:['soil','effective stress','pore pressure','geotechnical','foundation'],sources:['usace-engineer-manuals','usgs-pubs']},
+  {id:'hydrostatic',title:'Hydrostatic pressure difference',expression:'Δp = ρ g h',discipline:'environmental-water',units:'Δp: Pa · ρ: kg/m³ · g: m/s² · h: m',assumptions:'Fluid at rest with constant density over the vertical depth; gauge pressure difference.',limits:'Do not mix gauge and absolute pressure. Acceleration fields, variable density and dynamic pressure require other models.',tags:['hydrostatic','water','pressure','hydraulic','civil'],sources:['openstax-up1','usace-hec']},
+  {id:'continuity',title:'Volumetric flow continuity (mean velocity)',expression:'Q = A v̄',discipline:'environmental-water',units:'Q: m³/s · A: m² · v̄: m/s',assumptions:'v̄ is the cross-section mean normal velocity.',limits:'For compressible flow use mass continuity; unsteady or spatially varying flow requires the differential/conservation form.',tags:['flow','hydraulics','water','pipe','river','environment'],sources:['usace-hec','fhwa-hydraulics']},
+  {id:'bernoulli',title:'Bernoulli equation along a streamline',expression:'p/(ρg) + z + v²/(2g) = constant',discipline:'environmental-water',units:'Each term: m of fluid head',assumptions:'Steady, incompressible, inviscid flow along a streamline with no shaft work or dissipative head loss between the compared points.',limits:'For real pumps, turbines and losses use an extended energy equation with explicit head additions/removals and loss terms.',tags:['bernoulli','fluid mechanics','hydraulics','energy','water'],sources:['openstax-up1','usace-hec']},
+  {id:'darcy',title:'Darcy–Weisbach full-pipe friction head loss',expression:'h_f = f_D (L/D) (v² / 2g)',discipline:'environmental-water',units:'h_f, L, D: m · v: m/s · f_D: Darcy friction factor',assumptions:'Steady, full-pipe flow using the Darcy friction-factor convention and representative mean velocity.',limits:'Do not substitute a Fanning factor without conversion (f_D = 4 f_F for the same convention). Minor losses are separate.',tags:['pipe','friction','head loss','hydraulics','water'],sources:['usace-hec','fhwa-hydraulics']},
+  {id:'reynolds',title:'Reynolds number',expression:'Re = ρ v D / μ',discipline:'mechanical-automotive',units:'Dimensionless · ρ: kg/m³ · v: m/s · D: m · μ: Pa·s',assumptions:'Newtonian fluid with stated characteristic length and dynamic viscosity.',limits:'Transition thresholds depend on geometry, roughness, disturbances and flow configuration; Re alone does not fully specify a flow.',tags:['fluid mechanics','reynolds','turbulence','pipe','aerodynamics'],sources:['openstax-up1','usace-hec']},
+  {id:'electrical-power',title:'Electric power (DC / instantaneous form)',expression:'P = V I',discipline:'electrical-electronic',units:'P: W · V: V · I: A',assumptions:'DC operating point or instantaneous voltage/current product.',limits:'For sinusoidal AC real power needs RMS values and power factor: P = V_rms I_rms PF (single phase); polyphase systems differ.',tags:['electricity','power','circuits','energy','electronics'],sources:['openstax-up2','mit-ocw']},
+  {id:'capacitor-energy',title:'Ideal capacitor stored energy',expression:'E_C = ½ C V²',discipline:'electrical-electronic',units:'E: J · C: F · V: V',assumptions:'Ideal capacitor at terminal voltage V.',limits:'Actual usable energy depends on voltage window, ESR, leakage, converter efficiency, protection and discharge constraints.',tags:['capacitor','storage','electrical','energy','electronics'],sources:['openstax-up2','mit-ocw']},
+  {id:'sensible-heat',title:'Sensible heat, constant specific heat approximation',expression:'Q = m c_p ΔT',discipline:'chemical-process',units:'Q: J · m: kg · cₚ: J/(kg·K) · ΔT: K',assumptions:'No phase change and cₚ treated as constant over the temperature interval.',limits:'Use temperature-dependent heat capacity and latent heat for wider ranges or phase change; system boundary and losses matter.',tags:['heat','thermodynamics','chemical','energy','materials'],sources:['openstax-chem2e','openstax-up2']},
+  {id:'ideal-gas',title:'Ideal-gas equation of state',expression:'p V = n R T',discipline:'chemical-process',units:'p: Pa · V: m³ · n: mol · R: J/(mol·K) · T: K',assumptions:'Gas approximated as ideal in thermodynamic equilibrium; absolute pressure and temperature.',limits:'Real-gas deviations at high pressure/low temperature require an appropriate equation of state.',tags:['gas','thermodynamics','process','chemical'],sources:['openstax-chem2e','openstax-up2']},
+  {id:'hydraulic-power',title:'Hydraulic power transferred to a fluid',expression:'P_h = ρ g Q H',discipline:'energy-nuclear',units:'P: W · ρ: kg/m³ · Q: m³/s · H: m',assumptions:'Steady mean flow, net head H and fluid density ρ are defined consistently.',limits:'This is fluid power, not electrical input or grid output. Add pump/turbine/generator/converter efficiencies and losses separately.',tags:['hydropower','pump','turbine','water','energy'],sources:['usace-hec','doe-osti']},
+  {id:'solar-power',title:'First-order PV DC power estimate',expression:'P_DC ≈ G A η_module',discipline:'energy-nuclear',units:'P: W · G: W/m² · A: m² · η: fraction',assumptions:'Irradiance incident on module plane and module conversion efficiency for a first-order instantaneous estimate.',limits:'Not annual energy yield; temperature, spectrum, incidence angle, shading, mismatch, soiling, degradation, wiring, inverter and availability matter.',tags:['solar','photovoltaic','energy','electrical','renewable'],sources:['nrel-pubs','doe-osti']},
+  {id:'beam-bending',title:'Elastic beam flexure stress (Euler–Bernoulli form)',expression:'σ_x = M y / I',discipline:'civil-structural',units:'σ: Pa · M: N·m · y: m · I: m⁴',assumptions:'Linear-elastic homogeneous prismatic beam, small deflection, plane sections remain plane, and a defined bending axis.',limits:'Not a beam capacity check; shear, lateral torsional buckling, local buckling, plasticity, cracking, reinforcement, connections and code factors are excluded.',tags:['beam','bending','stress','structural','mechanical'],sources:['engineering-libretexts','mit-ocw','asce-standards']},
+  {id:'euler-buckling',title:'Ideal Euler elastic buckling load',expression:'P_cr = π² E I / (K L)²',discipline:'civil-structural',units:'P: N · E: Pa · I: m⁴ · K: dimensionless · L: m',assumptions:'Ideal slender prismatic column, elastic material, axial concentric compression and idealised end restraint represented by K.',limits:'Not design resistance. Initial crookedness, residual stress, inelastic buckling, local/torsional modes, restraint flexibility and code provisions are excluded.',tags:['column','buckling','stability','structural','mechanical'],sources:['engineering-libretexts','mit-ocw','asce-standards']}
+ ];
+ const USE_TAGS={
+  residential:['civil','structural','building','architecture','geotechnical','fire','water','energy','materials','physics'],duplex:['civil','structural','building','architecture','geotechnical','fire','materials'],triplex:['civil','structural','building','architecture','geotechnical','fire','materials'],commercial:['civil','structural','building','architecture','electrical','mechanical','computer','fire','energy'],multinational:['civil','structural','building','architecture','electrical','computer','mechanical','industrial','energy'],education:['civil','structural','building','architecture','fire','electrical','computer','environmental'],healthcare:['civil','structural','building','architecture','biomedical','electrical','mechanical','fire','environmental'],civic:['civil','structural','building','architecture','transportation','environmental','fire'],hotel:['civil','structural','building','architecture','mechanical','electrical','fire','water'],mixeduse:['civil','structural','building','architecture','mechanical','electrical','fire','transportation'],ecofriendly:['civil','structural','building','architecture','environmental','water','agricultural','energy','materials'],civilprotection:['civil','structural','building','architecture','transportation','environmental','water','fire','energy'],industrial:['industrial','manufacturing','mechanical','electrical','materials','chemical','fire','geotechnical','environmental']
+ };
+ const TESTS=[
+  ['newton2','ΣF = ma',()=>1200*2,2400,'N'],
+  ['kinetic','Eₖ at 1000 kg and 20 km/h',()=>0.5*1000*(20/3.6)**2,15432.0987654321,'J'],
+  ['stress','σ = 100 kN / 0.01 m²',()=>100000/0.01,10000000,'Pa'],
+  ['strain','ε = 1 mm / 2 m',()=>0.001/2,0.0005,'1'],
+  ['hooke','σ = 200 GPa × 500 µε',()=>200e9*500e-6,100e6,'Pa'],
+  ['effective-stress','σ′ = 300 kPa − 80 kPa',()=>300000-80000,220000,'Pa'],
+  ['hydrostatic','Δp = 1000 × 9.80665 × 5',()=>1000*9.80665*5,49033.25,'Pa'],
+  ['continuity','Q = 0.25 m² × 2 m/s',()=>0.25*2,0.5,'m³/s'],
+  ['darcy','h_f = 0.02 × (20/0.1) × (2²/(2g))',()=>0.02*(20/0.1)*(2**2/(2*9.80665)),0.8157729703823426,'m'],
+  ['reynolds','Re = 1000 × 1 × 0.05 / 0.001',()=>1000*1*0.05/0.001,50000,'1'],
+  ['electrical-power','P = 12 V × 2 A',()=>12*2,24,'W'],
+  ['capacitor-energy','E = ½ × 0.01 F × 24²',()=>0.5*0.01*24**2,2.88,'J'],
+  ['sensible-heat','Q = 1 × 4180 × 10',()=>1*4180*10,41800,'J'],
+  ['hydraulic-power','P_h = 1000 × 9.80665 × 1 × 5',()=>1000*9.80665*1*5,49033.25,'W'],
+  ['solar-power','P_DC = 1000 × 10 × 0.20',()=>1000*10*0.2,2000,'W'],
+  ['beam-bending','σ = 10 kN·m × 0.1 m / 0.0002 m⁴',()=>10000*0.1/0.0002,5000000,'Pa'],
+  ['euler-buckling','Pcr = π² × 200 GPa × 8e-6 m⁴ / (1 × 3 m)²',()=>Math.PI**2*200e9*8e-6/(1*3)**2,1754596.3379714412,'N'],
+  ['ideal-gas','p = nRT/V; 1 mol, 300 K, 0.024943387854459 m³',()=>1*8.314462618*300/0.024943387854459,100000,'Pa']
+ ];
+ const CONFLICTS=[
+  {title:'Darcy vs Fanning friction-factor convention',detail:'The Darcy–Weisbach expression in this library expects Darcy friction factor f_D. For the same convention, f_D = 4 f_F. A Fanning factor must not be inserted directly into the Darcy form.',status:'METHOD_CONFLICT_GUARD'},
+  {title:'Gauge vs absolute pressure',detail:'Hydrostatic Δp = ρgh is a pressure difference. Absolute pressure and gauge pressure are not interchangeable: p_abs = p_gauge + local atmospheric pressure.',status:'BASIS_CONFLICT_GUARD'},
+  {title:'PV power vs annual energy yield',detail:'P_DC ≈ G A η_module is an instantaneous first-order DC power estimate, not kWh/day or annual yield. Integrate time-varying irradiance and account for temperature, shading, system losses and availability.',status:'BOUNDARY_CONFLICT_GUARD'},
+  {title:'Textbook theory vs code design resistance',detail:'A mechanics equation does not provide code factors, load combinations, resistance factors, detailing rules or approval. Never combine different code editions or jurisdictions silently.',status:'JURISDICTION_CONFLICT_GUARD'},
+  {title:'Total stress vs effective stress',detail:'σ′ = σ − u is based on a defined soil stress and pore-pressure convention. Do not mix total stress, effective stress, pore pressure or sign conventions from different geotechnical methods.',status:'SOIL_BASIS_CONFLICT_GUARD'}
+ ];
+ const PANEL_MAP=[
+  {id:'page-engineering',label:'Engineering & Architecture Feasibility Studio',state:'VERIFIED_WITHIN_SCOPE'},
+  {id:'engProjectBackgroundAnalysis',label:'Project Type & Storey Background Analysis',state:'VERIFIED_WITHIN_SCOPE'},
+  {id:'tvxEngDepth',label:'Integrated Civil Engineering Analysis & Quantity System (existing panel container)',state:'VERIFIED_WITHIN_SCOPE'},
+  {id:'tvxMansionStudio',label:'Universal Building & Mansion Design Coordination Studio (existing container)',state:'VERIFIED_WITHIN_SCOPE'},
+  {id:'tvxDesignSelectionMonitor',label:'Unified Design Command & Visual Monitor (existing selector/monitor)',state:'VERIFIED_WITHIN_SCOPE'},
+  {id:'tvxMansionFrameRun',label:'2D Structural Frame Analysis control',state:'VERIFIED_WITHIN_SCOPE'}
+ ];
+ const NEO_FEATURE_MAP=[
+  {id:'06',name:'Engineering Knowledge Base',status:'PARTIALLY_IMPLEMENTED',scope:'Embedded metadata search and project-context retrieval; full-text and semantic search are not connected.'},
+  {id:'07',name:'Engineering Theory Library',status:'PARTIALLY_IMPLEMENTED',scope:'19 formula/concept records; textbook derivations, worked problems and full chapter content are not imported.'},
+  {id:'08',name:'Source Provenance Registry',status:'IMPLEMENTED_NOT_FULLY_TESTED',scope:'28 built-in source metadata records plus local user add/import/export, URL deduplication, rights and edition metadata.'},
+  {id:'09',name:'Formula Verification Matrix',status:'IMPLEMENTED_NOT_FULLY_TESTED',scope:'Units, assumptions, limitations and 18 arithmetic regression tests; one formula has no test case and no professional validation.'},
+  {id:'16–27',name:'Codes, Materials and Formula Data',status:'PARTIALLY_IMPLEMENTED',scope:'Code and standards discovery links are indexed; licensed clauses and verified grade-specific material / soil parameter data are absent.'},
+  {id:'24',name:'Formula and Equation Library',status:'IMPLEMENTED_NOT_FULLY_TESTED',scope:'19 traceable formula records; exact chapter/section cross-citations and independent equation review remain pending.'},
+  {id:'25',name:'Engineering Reference and Benchmark Sources',status:'IMPLEMENTED_AND_TESTED',scope:'28 source-level metadata links indexed; benchmark datasets and independent experimental comparisons are not loaded.'},
+  {id:'74',name:'Engineering Knowledge Graph',status:'PARTIALLY_IMPLEMENTED',scope:'Six curated tag/discipline cross-reference clusters; no semantic graph database or inferred relation engine.'}
+ ];
+ const NEO_UNAVAILABLE=NEO_FEATURE_MAP.map(x=>x.id+' '+x.name);
+ function readCustom(){try{const v=JSON.parse(localStorage.getItem(STORE_KEY)||'{}');return Array.isArray(v.records)?v.records.filter(x=>x&&typeof x==='object'):[]}catch(_){return[]}}
+ function saveCustom(list){try{localStorage.setItem(STORE_KEY,JSON.stringify({schemaVersion:1,updatedAt:new Date().toISOString(),records:list}));return true}catch(_){return false}}
+ function allSources(){return SOURCES.concat(readCustom())}
+ function tokens(q){return String(q||'').toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}\s'-]/gu,' ').split(/\s+/).filter(x=>x.length>1)}
+ function sourceText(s){return [s.title,s.authors,s.publisher,s.edition,s.year,s.license,s.summary,(s.tags||[]).join(' '),(s.disciplines||[]).map(k=>D[k]||k).join(' '),(s.chapters||[]).join(' ')].join(' ').toLowerCase()}
+  function scoreText(text,query){const ts=tokens(query);if(!ts.length)return 0;let score=0;const t=text.toLowerCase();const q=String(query).toLowerCase().trim();if(t.includes(q))score+=5;for(const w of ts)if(t.includes(w))score+=2;return score}
+ function relevanceTags(use,floors){const tags=[...(USE_TAGS[use]||['civil','structural','math','physics'])];if(floors>=16)tags.push('wind','dynamic','fire','geotechnical','stability','transport');return tags}
+ const USE_DISCIPLINES={residential:['civil-structural','architecture-building','geotechnical-geological','environmental-water','electrical-electronic','mechanical-automotive'],duplex:['civil-structural','architecture-building','geotechnical-geological','environmental-water'],triplex:['civil-structural','architecture-building','geotechnical-geological','environmental-water'],commercial:['civil-structural','architecture-building','mechanical-automotive','electrical-electronic','computer-software-ai','industrial-manufacturing','energy-nuclear'],multinational:['civil-structural','architecture-building','mechanical-automotive','electrical-electronic','computer-software-ai','industrial-manufacturing','energy-nuclear'],education:['civil-structural','architecture-building','electrical-electronic','computer-software-ai','environmental-water'],healthcare:['civil-structural','architecture-building','biomedical','electrical-electronic','mechanical-automotive','environmental-water'],civic:['civil-structural','architecture-building','transportation-infrastructure','environmental-water','geotechnical-geological'],hotel:['civil-structural','architecture-building','mechanical-automotive','electrical-electronic','environmental-water','transportation-infrastructure'],mixeduse:['civil-structural','architecture-building','mechanical-automotive','electrical-electronic','environmental-water','transportation-infrastructure'],ecofriendly:['civil-structural','architecture-building','environmental-water','agricultural','energy-nuclear','materials-metallurgical'],civilprotection:['civil-structural','architecture-building','transportation-infrastructure','environmental-water','geotechnical-geological','energy-nuclear'],industrial:['industrial-manufacturing','mechanical-automotive','electrical-electronic','materials-metallurgical','chemical-process','geotechnical-geological','environmental-water']};
+ function autoScore(tags,desired,disciplines=[],desiredDisciplines=[]){let s=0;const joined=(tags||[]).join(' ').toLowerCase();desired.forEach(t=>{if(joined.includes(t))s+=1});(disciplines||[]).forEach(d=>{if((desiredDisciplines||[]).includes(d))s+=3});return s}
+ function sourceAuthority(s){
+  const text=((s.type||'')+' '+(s.publisher||'')+' '+(s.title||'')).toLowerCase();
+  // User-entered records must never inherit authority merely from a publisher string.
+  if(/user-reference/.test(String(s.type||'')))return {tier:'USER_SUPPLIED_METADATA',score:.12};
+  if(/government|regulator|official standard|building code|national institute of standards|department of|bureau of standards/.test(text))return {tier:'OFFICIAL_OR_REGULATORY_METADATA',score:1.0};
+  if(/university|institute of technology|nasa|nist|national laboratory|professional society/.test(text))return {tier:'INSTITUTIONAL_OR_RESEARCH_METADATA',score:.78};
+  if(/peer.review|journal|research paper|research repository/.test(text))return {tier:'RESEARCH_METADATA',score:.68};
+  if(/textbook|book|publisher/.test(text))return {tier:'TEXTBOOK_OR_PUBLISHER_METADATA',score:.56};
+  return {tier:'COLLECTION_OR_UNCLASSIFIED_METADATA',score:.35};
+ }
+ function sourceVerification(s){
+  const v=String(s.verification||'').toUpperCase();
+  if(/VERIFIED_CONTENT|VERIFIED_TECHNICAL/.test(v))return {status:'CONTENT_VERIFICATION_CLAIM_REQUIRES_EVIDENCE',score:.20};
+  if(/VERIFIED_METADATA|VERIFIED_REPOSITORY|VERIFIED_COLLECTION|VERIFIED_PORTAL|VERIFIED_TOC/.test(v))return {status:'METADATA_ONLY_NOT_CONTENT_VERIFIED',score:.35};
+  return {status:'UNVERIFIED_SOURCE_METADATA',score:.05};
+ }
+ function rankForProject(project={}){
+  const use=String(project.use||'residential'),floors=Number(project.floors)||1,jurisdiction=String(project.jurisdiction||'').toUpperCase(),wanted=relevanceTags(use,floors),dd=USE_DISCIPLINES[use]||USE_DISCIPLINES.residential;
+  const query=String(project.query||'').trim();
+  const sources=allSources().map(s=>{
+   const rel=autoScore(s.tags||[],wanted,s.disciplines||[],dd)+(query?scoreText(sourceText(s),query):0);
+   const authority=sourceAuthority(s),verification=sourceVerification(s),sj=String(s.jurisdiction||s.country||'').toUpperCase();
+   const jurisdictionStatus=!jurisdiction?'PROJECT_JURISDICTION_NOT_SUPPLIED':!sj?'SOURCE_JURISDICTION_UNKNOWN':sj===jurisdiction?'JURISDICTION_METADATA_MATCH':'JURISDICTION_METADATA_MISMATCH';
+   const y=String(s.year||'').match(/(?:19|20)\d{2}/),year=y?Number(y[0]):null;
+   const dateStatus=year?(year>new Date().getFullYear()?'FUTURE_OR_INVALID_DATE':'PUBLICATION_YEAR_RECORDED'):'EDITION_DATE_NOT_MACHINE_READABLE';
+   const rights=String(s.rights||s.license||'').toUpperCase().replace(/[^A-Z0-9]+/g,'_');
+   const textIngestionAllowed=/(?:^|_)INGEST_ALLOWED(?:_|$)|(?:^|_)PUBLIC_DOMAIN(?:_|$)|(?:^|_)CC_BY_4_0(?:_|$)/.test(rights)&&!/DO_NOT_INGEST|PRIOR_WRITTEN_PERMISSION|RIGHTS_REVIEW|USER_MUST_VERIFY|CC_BY_NC/.test(rights);
+   const jurisdictionScore=jurisdictionStatus==='JURISDICTION_METADATA_MATCH'?1:jurisdictionStatus==='JURISDICTION_METADATA_MISMATCH'?0:.15;
+   const dateScore=year&&year<=new Date().getFullYear()?Math.max(0,1-(new Date().getFullYear()-year)/80):0;
+   const relevanceScore=Math.min(1,rel/20);
+   const score=100*(.50*relevanceScore+.20*authority.score+.15*verification.score+.10*jurisdictionScore+.05*dateScore);
+   const reasons=[];
+   if(rel>0)reasons.push('topic / discipline relevance');
+   reasons.push(authority.tier,verification.status,jurisdictionStatus,dateStatus);
+   if(!textIngestionAllowed)reasons.push('metadata link only; text ingestion not cleared');
+   return {id:s.id,title:s.title,authors:s.authors||'',publisher:s.publisher||'',edition:s.edition||'',year:s.year||'',url:s.url||'',license:s.license||'',verification:s.verification||'UNVERIFIED',rights:s.rights||'NOT_STATED',disciplines:s.disciplines||[],tags:s.tags||[],relevanceRaw:rel,score:Number(score.toFixed(2)),authorityTier:authority.tier,contentVerification:verification.status,jurisdictionStatus,dateStatus,rightsStatus:textIngestionAllowed?'ITEM_RIGHTS_ALLOWLIST_MATCH':'RIGHTS_NOT_CLEARED_FOR_TEXT_INGESTION',reasons,productionEligible:false,decision:'BACKGROUND_REFERENCE_ONLY'};
+  }).filter(x=>x.relevanceRaw>0).sort((a,b)=>b.score-a.score||b.relevanceRaw-a.relevanceRaw).slice(0,10);
+  const formulas=FORMULAS.map(f=>{
+   const rel=autoScore(f.tags||[],wanted,[f.discipline],dd)+(query?scoreText([f.title,f.expression,f.units,f.assumptions,f.limits,(f.tags||[]).join(' ')].join(' '),query):0);
+   return {...f,relevanceRaw:rel,score:Number(Math.min(100,rel*5).toFixed(2)),implementationStatus:'IMPLEMENTED',verificationStatus:'PRELIMINARY',approvalStatus:'PENDING_PROFESSIONAL_REVIEW',productionEligible:false,decision:'CANDIDATE_REFERENCE_ONLY',sourceEvidence:(f.sources||[]).map(id=>{const ss=allSources().find(x=>x.id===id);return ss?{id:ss.id,title:ss.title,verification:ss.verification||'UNVERIFIED'}:{id,title:'SOURCE RECORD NOT FOUND',verification:'UNVERIFIED'}})};
+  }).filter(x=>x.relevanceRaw>0).sort((a,b)=>b.score-a.score).slice(0,8);
+  return {project:{use,floors,jurisdiction:jurisdiction||'NOT_SUPPLIED',codeProfile:String(project.codeProfile||'NOT_SUPPLIED'),selectedPreset:String(project.preset||'NOT_SUPPLIED')},rankingMethod:'Transparent metadata ranking: relevance 50%, source-type/publisher class 20%, metadata verification 15%, explicit jurisdiction metadata 10%, recorded year recency 5%. These weights are screening heuristics, not validated engineering authority scores.',sources,formulas,conflictGuards:CONFLICTS.map(c=>({...c,decision:'REVIEW_GUARD_ONLY_NOT_AUTOMATICALLY_RESOLVED'})),safetyGate:{productionEligible:false,status:'BLOCKED_FROM_SAFETY_CRITICAL_USE',reason:'No retrieved record in this metadata-first library is independently content-verified, jurisdiction-matched, code-adopted and professionally approved as a production design basis.'},scope:'Read-only source/formula discovery. No formula is injected into any deterministic design or structural calculation.'};
+ }
+ function runSelfTests(){const out=TESTS.map(t=>{let actual=null,error=null;try{actual=t[2]()}catch(e){error=String(e)}const diff=Number.isFinite(actual)?Math.abs(actual-t[3]):Infinity;const passed=!error&&Number.isFinite(actual)&&diff<=Math.max(1e-9,Math.abs(t[3])*1e-9);return{id:t[0],test:t[1],actual,expected:t[3],unit:t[4],passed,error}});return{total:out.length,passed:out.filter(x=>x.passed).length,failed:out.filter(x=>!x.passed).length,items:out,scope:'Arithmetic regression checks only; not independent engineering validation, code compliance or solver certification.'}}
+ function renderShell(){const opts=DISCIPLINES.map(([k,v])=>'<option value="'+esc(k)+'">'+esc(v)+'</option>').join('');return '<section class="eng-kb-panel" id="engKnowledgeLibraryRoot" aria-label="Global engineering knowledge library">'+
+  '<div class="eng-kb-head"><div><span class="eng-bg-eyebrow">NEO-ENGINE KNOWLEDGE SERVICES / EMBEDDED LIBRARY</span><h3>Global Multidisciplinary Engineering Knowledge Library</h3><p>Source-attributed reference discovery, formula screening, discipline mapping and version-aware local additions. This is an embedded extension of the existing Engineering Studio, not a new design panel.</p></div><div class="eng-kb-badges"><span>METADATA-FIRST</span><span>NO COPYRIGHTED TEXT INGESTED</span></div></div>'+
+  '<div class="eng-kb-metrics" id="engKbMetrics"></div>'+
+  '<div class="eng-kb-searchbar"><label class="eng-kb-search"><span>Search sources, chapters, formulas and concepts</span><input id="engKbSearch" type="search" placeholder="e.g. soil effective stress, beam bending, PV yield, thermodynamics" autocomplete="off"></label><label><span>Discipline</span><select id="engKbDiscipline"><option value="all">All disciplines</option>'+opts+'</select></label><button class="btn small-button" id="engKbReset" type="button">Reset search</button></div>'+
+  '<div class="eng-kb-auto" id="engKbAuto"></div><div class="eng-kb-results" id="engKbResults"></div>'+
+  '<div class="eng-kb-two-col"><section class="eng-kb-subpanel"><div class="eng-kb-section-title"><h4>Global discipline coverage</h4><span>METADATA COUNTS</span></div><div id="engKbDisciplineCoverage"></div></section><section class="eng-kb-subpanel"><div class="eng-kb-section-title"><h4>Cross-discipline concept links</h4><span>TAG / DISCIPLINE GRAPH</span></div><div id="engKbGraph"></div><small>Links are curated metadata relationships, not semantic inference or a validated engineering knowledge graph.</small></section></div>'+
+  '<div class="eng-kb-material-status"><div class="eng-kb-section-title"><h4>Codes, materials and soil evidence status</h4><span>NO UNVERIFIED PROPERTY VALUES</span></div><div id="engKbMaterialsStatus"></div></div>'+
+  '<div class="eng-kb-conflicts"><div class="eng-kb-section-title"><h4>Cross-source method and assumption conflict guards</h4><span>DO NOT SILENTLY MERGE METHODS</span></div><div id="engKbConflicts"></div></div>'+
+  '<div class="eng-kb-integration"><div class="eng-kb-section-title"><h4>Existing-panel integration map</h4><span>EXACT SOURCE AUDIT</span></div><div id="engKbPanelMap"></div><div class="eng-kb-section-title"><h4>Neo-Engine 99 requested feature mapping</h4><span>FEATURE STATUS / NOT PANEL ALIASES</span></div><div id="engKbFeatureMap"></div><div class="eng-kb-missing"><b>Standalone Neo-Engine module IDs are absent from the supplied archive</b><p>'+NEO_UNAVAILABLE.map(esc).join(' · ')+'</p><small>The feature-level services shown above are embedded in the existing Engineering Studio sub-panel. Separate panel aliases, extra navigation nodes or replacement panels have not been created.</small></div></div>'+
+  '<details class="eng-kb-add"><summary>Add or import a source record (metadata only)</summary><p class="eng-kb-rights-note">Add only material you are authorised to catalogue. Adding a link does not grant reuse rights, verify the source, or authorise text extraction. New entries are saved only in this browser until exported.</p>'+
+  '<form id="engKbAddForm"><div class="eng-kb-formgrid">'+
+  '<label>Title<input name="title" required maxlength="180"></label><label>Author(s) / institution<input name="authors" required maxlength="180"></label><label>Publisher / organisation<input name="publisher" required maxlength="140"></label><label>Edition / version<input name="edition" maxlength="100" placeholder="Edition, issue or release"></label><label>Year / date<input name="year" maxlength="40" placeholder="YYYY or YYYY-MM-DD"></label><label>Licence / rights<input name="license" required maxlength="180" placeholder="e.g. CC BY 4.0 / licensed / item-specific"></label><label>Source URL<input name="url" type="url" required maxlength="500" placeholder="https://..."></label><label>Discipline<select name="discipline" required>'+opts+'</select></label><label class="span2">Topics / tags (comma-separated)<input name="tags" maxlength="300" placeholder="structures, concrete, loads"></label><label class="span2">Chapter index (semicolon-separated, verified labels only)<textarea name="chapters" rows="2" maxlength="1000"></textarea></label><label class="span2">Notes / scope / limitations<textarea name="summary" rows="2" maxlength="800"></textarea></label></div><div class="eng-kb-formactions"><button class="btn primary" type="submit">Add unverified metadata record</button><button class="btn" type="button" id="engKbExport">Export source registry JSON</button><label class="btn eng-kb-import">Import registry JSON<input id="engKbImport" type="file" accept="application/json,.json"></label><span id="engKbAddStatus" role="status">New records are marked USER_ENTERED_UNVERIFIED.</span></div></form></details>'+
+  '<div class="eng-kb-footer"><b>LIBRARY SCOPE & LIMITATIONS</b><p>Current release provides an offline keyword/metadata index and local source registry. Semantic embeddings, automated full-text extraction, DOI/Crossref synchronisation, live external search, licensed-standard ingestion and independent expert review are not connected. Search results are not code approval. Source metadata and chapter labels must be rechecked against the publisher/issuing authority. No book text, figures, tables, standards clauses or worked examples have been copied into this release.</p><span id="engKbValidationStatus">Formula test status pending.</span></div></section>'}
+ function sourceCard(s){const typ=s.type==='textbook'||s.type==='book-collection'?'TEXT / BOOK':s.type.includes('standard')||s.type.includes('code')?'STANDARD / CODE':s.type.includes('manual')?'MANUAL':'RESEARCH / COLLECTION';const chapters=(s.chapters||[]).length?'<details class="eng-kb-chapters"><summary>Verified chapter index · '+s.chapters.length+'</summary><ol>'+s.chapters.map(c=>'<li>'+esc(c)+'</li>').join('')+'</ol></details>':'<small class="eng-kb-chapters-note">Chapter index: not imported / not yet verified</small>';return '<article class="eng-kb-card"><div class="eng-kb-cardtop"><span class="eng-kb-kind">'+esc(typ)+'</span><span class="eng-kb-status">'+esc(s.verification||'USER_ENTERED_UNVERIFIED')+'</span></div><h5>'+esc(s.title)+'</h5><p class="eng-kb-authors">'+esc(s.authors||'Author metadata not supplied')+'</p><div class="eng-kb-meta"><span><b>Publisher</b>'+esc(s.publisher||'Not supplied')+'</span><span><b>Edition / year</b>'+esc((s.edition||'Edition not stated')+' · '+(s.year||'Year not supplied'))+'</span><span class="span2"><b>Licence / access</b>'+esc(s.license||'Rights unknown')+'</span></div><p>'+esc(s.summary||'No scope note supplied.')+'</p><div class="eng-kb-tags">'+(s.disciplines||[]).map(k=>'<span>'+esc(D[k]||k)+'</span>').join('')+'</div>'+chapters+'<div class="eng-kb-cardfoot"><a href="'+esc(s.url)+'" target="_blank" rel="noopener noreferrer">Open issuing source ↗</a><small>Metadata checked: '+esc(s.lastVerified||'not independently checked')+'</small></div></article>'}
+ function formulaCard(f,qa){const test=qa.items.find(x=>x.id===f.id);const src=(f.sources||[]).map(id=>SOURCES.find(s=>s.id===id)).filter(Boolean);return '<article class="eng-kb-formula"><div class="eng-kb-cardtop"><span class="eng-kb-kind">'+esc(D[f.discipline]||f.discipline)+'</span><span class="eng-kb-status '+(test?.passed?'pass':'warn')+'">'+(test?.passed?'ARITHMETIC TEST PASS':'NOT TESTED')+'</span></div><h5>'+esc(f.title)+'</h5><div class="eng-kb-equation">'+esc(f.expression)+'</div><p><b>Units:</b> '+esc(f.units)+'</p><p><b>Assumptions:</b> '+esc(f.assumptions)+'</p><p><b>Limitations:</b> '+esc(f.limits)+'</p><div class="eng-kb-citations"><b>Topic source links (exact page/section equation verification pending):</b> '+src.map(s=>'<a href="'+esc(s.url)+'" target="_blank" rel="noopener noreferrer">'+esc(s.title)+'</a>').join(' · ')+'</div><small>Implementation status: IMPLEMENTED_NOT_FULLY_TESTED · '+esc(test?('Regression result '+test.actual+' '+test.unit):'No numerical test case')+'</small></article>'}
+ function renderResults(root,use,floors,query,discipline){const q=String(query||'').trim(),chosen=discipline||'all',wanted=relevanceTags(use,floors),desiredDisciplines=USE_DISCIPLINES[use]||USE_DISCIPLINES.residential,sources=allSources();let src=sources.filter(s=>chosen==='all'||(s.disciplines||[]).includes(chosen)).map(s=>({s,score:(q?scoreText(sourceText(s),q):autoScore(s.tags||[],wanted,s.disciplines||[],desiredDisciplines))})).filter(x=>x.score>0).sort((a,b)=>b.score-a.score||String(a.s.title).localeCompare(String(b.s.title))).slice(0,8);let formulas=FORMULAS.filter(f=>chosen==='all'||f.discipline===chosen).map(f=>({f,score:(q?scoreText([f.title,f.expression,f.units,f.assumptions,f.limits,f.tags.join(' '),D[f.discipline]].join(' '),q):autoScore(f.tags,wanted,[f.discipline],desiredDisciplines))})).filter(x=>x.score>0).sort((a,b)=>b.score-a.score).slice(0,6);const qa=runSelfTests();const summary=q?('Search query “'+q+'” · '+src.length+' sources · '+formulas.length+' formula/concept records matched.'):(src.length+' references and '+formulas.length+' formula/concept records automatically matched to '+(D[chosen]||'the selected '+(use||'project')+' typology')+' and '+floors+' storeys.');$('engKbAuto').innerHTML='<div><b>AUTOMATIC PANEL CONTEXT RETRIEVAL</b><p>'+esc(summary)+'</p><small>Ranking uses local tags and metadata only. It is not an AI semantic/vector search.</small></div><span>'+esc((wanted||[]).slice(0,6).join(' · ').toUpperCase())+'</span>';
+  $('engKbResults').innerHTML='<div class="eng-kb-section-title"><h4>Source Provenance Registry · '+src.length+' records</h4><span>LINK / RIGHTS / EDITION TRACE</span></div><div class="eng-kb-record-grid">'+(src.length?src.map(x=>sourceCard(x.s)).join(''):'<div class="eng-kb-empty">No source metadata matched. Clear the query or widen the discipline filter.</div>')+'</div><div class="eng-kb-section-title"><h4>Formula & Equation Verification Matrix · '+formulas.length+' results / '+FORMULAS.length+' indexed</h4><span>SI UNITS / ASSUMPTIONS / LIMITS</span></div><div class="eng-kb-record-grid">'+(formulas.length?formulas.map(x=>formulaCard(x.f,qa)).join(''):'<div class="eng-kb-empty">No formula record matched this query.</div>')+'</div>';
+  $('engKbMetrics').innerHTML='<div><b>'+sources.length+'</b><span>source metadata records</span></div><div><b>'+DISCIPLINES.length+'</b><span>discipline categories</span></div><div><b>'+FORMULAS.length+'</b><span>formula index records</span></div><div><b>'+qa.passed+'/'+qa.total+'</b><span>formula arithmetic regression tests</span></div>';
+  $('engKbDisciplineCoverage').innerHTML='<div class="eng-kb-discipline-grid">'+DISCIPLINES.map(([id,label])=>{const n=sources.filter(s=>(s.disciplines||[]).includes(id)).length;return '<span><b>'+esc(label)+'</b><i>'+n+' linked references</i></span>'}).join('')+'</div>';
+  const clusters=[['Structural mechanics',['stress','strain','elasticity','structural','beam','buckling'],['stress','strain','hooke','beam-bending','euler-buckling']],['Soil, geology & foundations',['soil','geotechnical','groundwater','mining','stress'],['effective-stress']],['Hydraulics & water systems',['hydraulic','water','flow','fluid','reynolds'],['hydrostatic','continuity','bernoulli','darcy','reynolds','hydraulic-power']],['Electrical, energy & solar',['electrical','energy','power','solar','circuit'],['electrical-power','capacitor-energy','solar-power']],['Thermal, chemistry & process',['chemistry','chemical','thermodynamics','heat','process'],['sensible-heat','ideal-gas']],['Dynamics & transport',['dynamics','mechanics','transport','vehicle','aerospace','motion'],['newton2','kinetic']]];
+  $('engKbGraph').innerHTML=clusters.map(c=>{const fs=FORMULAS.filter(f=>c[2].includes(f.id));const ss=sources.filter(s=>c[1].some(t=>sourceText(s).includes(t))).slice(0,5);return '<article class="eng-kb-graph-card"><b>'+esc(c[0])+'</b><p>'+esc(fs.map(f=>f.title).join(' · ')||'No formula record indexed')+'</p><small>'+esc(ss.map(s=>s.title).join(' · ')||'No linked source metadata')+'</small></article>'}).join('');
+  $('engKbMaterialsStatus').innerHTML='<div class="eng-kb-material-grid"><span><b>Material property database</b><em>NOT_IMPLEMENTED</em><small>No verified grade-specific strengths, stress-strain curves, durability or characteristic values are supplied.</small></span><span><b>Soil parameter database</b><em>REQUIRES_EXTERNAL_DATA</em><small>Requires a site-specific geotechnical report, interpreted borehole/CPT/SPT data, groundwater and laboratory results.</small></span><span><b>Licensed code clauses</b><em>REQUIRES_LICENSE</em><small>Catalogue records only; no copyrighted standard text or design tables have been imported.</small></span><span><b>Independent engineering validation</b><em>REQUIRES_PROFESSIONAL_REVIEW</em><small>Textbook links and arithmetic checks do not constitute code compliance or professional certification.</small></span></div>';
+  $('engKbConflicts').innerHTML=CONFLICTS.map(c=>'<div class="eng-kb-conflict"><b>'+esc(c.title)+'</b><span>'+esc(c.detail)+'</span><small>'+esc(c.status)+'</small></div>').join('');
+  $('engKbPanelMap').innerHTML=PANEL_MAP.map(p=>'<div class="eng-kb-maprow"><span>'+esc(p.label)+'</span><b>'+esc(p.id)+'</b><em class="pass">'+esc(p.state)+'</em></div>').join('');
+  $('engKbFeatureMap').innerHTML=NEO_FEATURE_MAP.map(p=>'<div class="eng-kb-feature-row"><div><b>'+esc(p.id)+' · '+esc(p.name)+'</b><small>'+esc(p.scope)+'</small></div><em>'+esc(p.status)+'</em></div>').join('');
+  $('engKbValidationStatus').textContent='Formula arithmetic self-tests: '+qa.passed+'/'+qa.total+' passed, '+qa.failed+' failed. '+qa.scope;
+ }
+ function bindRoot(root,use,floors){if(root.dataset.kbBound==='1')return;root.dataset.kbBound='1';root.addEventListener('input',e=>{if(e.target?.id==='engKbSearch')renderResults(root,use,floors,e.target.value,$('engKbDiscipline')?.value||'all')});root.addEventListener('change',e=>{if(e.target?.id==='engKbDiscipline')renderResults(root,use,floors,$('engKbSearch')?.value||'',e.target.value)});root.addEventListener('click',e=>{if(e.target?.id==='engKbReset'){if($('engKbSearch'))$('engKbSearch').value='';if($('engKbDiscipline'))$('engKbDiscipline').value='all';renderResults(root,use,floors,'','all')}if(e.target?.id==='engKbExport'){const payload={schemaVersion:1,exportedAt:new Date().toISOString(),builtInSourceIds:SOURCES.map(s=>s.id),customRecords:readCustom(),formulaIndex:FORMULAS.map(f=>({id:f.id,title:f.title,expression:f.expression,discipline:f.discipline,units:f.units,assumptions:f.assumptions,limitations:f.limits,sources:f.sources})),disclaimer:'Metadata export only; no copyrighted text, standards clauses, illustrations or worked examples.'};downloadKb('terravex-engineering-knowledge-registry-v1.json',JSON.stringify(payload,null,2),'application/json')}});
+  root.addEventListener('submit',e=>{if(e.target?.id!=='engKbAddForm')return;e.preventDefault();const fd=new FormData(e.target),val=k=>String(fd.get(k)||'').trim(),url=val('url');let parsed;try{parsed=new URL(url)}catch(_){kbStatus('Enter a valid HTTP(S) source URL.','warn');return}if(!/^https?:$/.test(parsed.protocol)){kbStatus('Only HTTP(S) URLs are accepted; no file or script URLs.','warn');return}const records=readCustom(),title=val('title'),authors=val('authors');if(records.length>=500){kbStatus('Local source registry limit reached (500 custom records). Export existing records before adding more.','warn');return}const norm=u=>{try{const x=new URL(u);x.hash='';x.search='';return x.toString().replace(/\/$/,'').toLowerCase()}catch(_){return String(u).toLowerCase()}};if(allSources().some(s=>norm(s.url)===norm(url))){kbStatus('Duplicate URL already exists. No record was overwritten.','warn');return}const near=allSources().filter(s=>String(s.title||'').toLowerCase()===title.toLowerCase()&&String(s.authors||'').toLowerCase()!==authors.toLowerCase());const id='user-'+Date.now().toString(36);const record={id,type:'user-reference',title,authors,publisher:val('publisher'),edition:val('edition'),year:val('year'),url:parsed.toString(),license:val('license'),access:'User-entered metadata; source not fetched or verified',disciplines:[val('discipline')],tags:val('tags').split(',').map(x=>x.trim()).filter(Boolean),chapters:val('chapters').split(';').map(x=>x.trim()).filter(Boolean),summary:val('summary'),verification:'USER_ENTERED_UNVERIFIED',rights:'USER_MUST_VERIFY_RIGHTS',version:1,history:[{event:'CREATED',at:new Date().toISOString()}],lastVerified:'NOT VERIFIED'};records.push(record);if(!saveCustom(records)){kbStatus('Browser storage unavailable or full. Export not saved; no server copy exists.','warn');return}e.target.reset();kbStatus(near.length?'Saved. Potential different-edition/author conflict detected; compare records manually.':'Saved in this browser as USER_ENTERED_UNVERIFIED.','good');renderResults(root,use,floors,$('engKbSearch')?.value||'',$('engKbDiscipline')?.value||'all')});
+  root.addEventListener('change',e=>{if(e.target?.id!=='engKbImport')return;const file=e.target.files?.[0];if(!file)return;if(file.size>2*1024*1024){kbStatus('Import limited to 2 MB.','warn');e.target.value='';return}const reader=new FileReader();reader.onload=()=>{try{const obj=JSON.parse(String(reader.result||''));const incoming=Array.isArray(obj)?obj:obj.customRecords;if(!Array.isArray(incoming))throw new Error('Expected an array or customRecords array');if(incoming.length>1000)throw new Error('Import is limited to 1,000 candidate records');const current=readCustom(),normal=u=>{try{const x=new URL(u);x.hash='';x.search='';return x.toString().replace(/\/$/,'').toLowerCase()}catch(_){return''}},trim=(v,n)=>String(v??'').slice(0,n).trim(),allowedDisciplines=new Set(DISCIPLINES.map(x=>x[0]));let added=0,duplicates=0,invalid=0;for(const s of incoming){if(!s||typeof s.title!=='string'||typeof s.authors!=='string'||typeof s.url!=='string'||typeof s.license!=='string'||!s.title.trim()||!s.authors.trim()||!/^https?:$/.test((()=>{try{return new URL(s.url).protocol}catch(_){return''}})())){invalid++;continue}if(current.length>=500){invalid++;continue}if(allSources().some(x=>normal(x.url)===normal(s.url))||current.some(x=>normal(x.url)===normal(s.url))){duplicates++;continue}const url=new URL(s.url),disc=(Array.isArray(s.disciplines)?s.disciplines:[]).find(x=>allowedDisciplines.has(x));current.push({id:'import-'+Date.now().toString(36)+'-'+added,type:'user-reference',title:trim(s.title,180),authors:trim(s.authors,180),publisher:trim(s.publisher,140),edition:trim(s.edition,100),year:trim(s.year,40),url:url.toString(),license:trim(s.license,180),access:'Imported user metadata; source not fetched or verified',disciplines:disc?[disc]:[],tags:(Array.isArray(s.tags)?s.tags:[]).slice(0,30).map(x=>trim(x,60)).filter(Boolean),chapters:(Array.isArray(s.chapters)?s.chapters:[]).slice(0,40).map(x=>trim(x,100)).filter(Boolean),summary:trim(s.summary,800),verification:'USER_IMPORTED_UNVERIFIED',rights:'USER_MUST_VERIFY_RIGHTS',version:1,history:[{event:'IMPORTED',at:new Date().toISOString()}],lastVerified:'NOT VERIFIED'});added++}if(!saveCustom(current))throw new Error('Browser storage unavailable');kbStatus('Import completed: '+added+' added, '+duplicates+' duplicates skipped, '+invalid+' invalid/limit records skipped. Imported records remain unverified.','good');renderResults(root,use,floors,$('engKbSearch')?.value||'',$('engKbDiscipline')?.value||'all')}catch(err){kbStatus('Import blocked: '+String(err.message||err),'warn')}e.target.value=''};reader.readAsText(file)})
+ }
+ function kbStatus(message,kind){const el=$('engKbAddStatus');if(el){el.textContent=message;el.className=kind||''}}
+ function downloadKb(name,data,mime){try{const blob=new Blob([data],{type:mime}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1200)}catch(e){kbStatus('Export failed: '+String(e.message||e),'warn')}}
+ function mount(){const host=$('engProjectBackgroundAnalysis');if(!host||$('engKnowledgeLibraryRoot'))return;host.insertAdjacentHTML('beforeend',renderShell());const root=$('engKnowledgeLibraryRoot');const use=$('engUse')?.value||'residential',floors=Number($('engFloors')?.value||1);bindRoot(root,use,floors);renderResults(root,use,floors,'','all')}
+ function init(){const host=$('engProjectBackgroundAnalysis');if(!host)return;const obs=new MutationObserver(()=>{if(!$('engKnowledgeLibraryRoot'))mount()});obs.observe(host,{childList:true});mount();['engFloors','engUse','engGeometry','engLayoutStyle'].forEach(id=>$(id)?.addEventListener('change',()=>setTimeout(()=>{if(!$('engKnowledgeLibraryRoot'))mount();else renderResults($('engKnowledgeLibraryRoot'),$('engUse')?.value||'residential',Number($('engFloors')?.value||1),$('engKbSearch')?.value||'',$('engKbDiscipline')?.value||'all')},360)))}
+ function recommend(use='residential',floors=1){const wanted=relevanceTags(use,Number(floors)||1),dd=USE_DISCIPLINES[use]||USE_DISCIPLINES.residential;return{sources:allSources().map(s=>({id:s.id,title:s.title,score:autoScore(s.tags||[],wanted,s.disciplines||[],dd)})).filter(x=>x.score>0).sort((a,b)=>b.score-a.score).slice(0,8),formulas:FORMULAS.map(f=>({id:f.id,title:f.title,score:autoScore(f.tags,wanted,[f.discipline],dd)})).filter(x=>x.score>0).sort((a,b)=>b.score-a.score).slice(0,6),mode:'TAG_AND_DISCIPLINE_METADATA_ONLY'}}
+ const api={release:'v58',schemaVersion:2,statusVocabulary:{implementation:['NOT_IMPLEMENTED','PARTIALLY_IMPLEMENTED','IMPLEMENTED','DEPRECATED','INCOMPATIBLE','BLOCKED'],verification:['UNVERIFIED','PRELIMINARY','PARTIALLY_VERIFIED','VERIFIED_WITHIN_DEFINED_SCOPE','FAILED_VALIDATION','REQUIRES_EXTERNAL_DATA','REQUIRES_LICENSE'],approval:['NOT_REVIEWED','PENDING_PROFESSIONAL_REVIEW','APPROVED_BY_AUTHORIZED_REVIEWER','REJECTED','RELEASE_BLOCKED']},rankForProject,disciplines:DISCIPLINES.map(([id,label])=>({id,label})),sources:SOURCES,formulas:FORMULAS,conflictGuards:CONFLICTS,runSelfTests,recommend,search:(q,discipline='all')=>{const words=tokens(q);return {sources:allSources().filter(s=>(discipline==='all'||(s.disciplines||[]).includes(discipline))&&scoreText(sourceText(s),q)>0).map(s=>s.id),formulas:FORMULAS.filter(f=>(discipline==='all'||f.discipline===discipline)&&scoreText([f.title,f.expression,f.units,f.assumptions,f.limits,f.tags.join(' '),D[f.discipline]].join(' '),q)>0).map(f=>f.id),mode:'KEYWORD_METADATA_ONLY'}},panelMap:PANEL_MAP,neoFeatureMap:NEO_FEATURE_MAP,unavailableNeoEngineIds:NEO_UNAVAILABLE};
+ window.TERRAVEX_ENGINEERING_KNOWLEDGE=api;
+ if(typeof document!=='undefined'){if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init,{once:true});else init()}
+})();
+
+/* TERRAVEX v58 · Internal background intelligence + design registry adapter.
+ * Runs inside existing Engineering Studio / Mansion Design panel containers.
+ * It does not alter deterministic calculations, create panels or certify designs.
+ */
+(()=>{'use strict';
+ const $=id=>typeof document!=='undefined'?document.getElementById(id):null;
+ const IMPLEMENTATION=['NOT_IMPLEMENTED','PARTIALLY_IMPLEMENTED','IMPLEMENTED','DEPRECATED','INCOMPATIBLE','BLOCKED'];
+ const VERIFICATION=['UNVERIFIED','PRELIMINARY','PARTIALLY_VERIFIED','VERIFIED_WITHIN_DEFINED_SCOPE','FAILED_VALIDATION','REQUIRES_EXTERNAL_DATA','REQUIRES_LICENSE'];
+ const APPROVAL=['NOT_REVIEWED','PENDING_PROFESSIONAL_REVIEW','APPROVED_BY_AUTHORIZED_REVIEWER','REJECTED','RELEASE_BLOCKED'];
+ const JOB_STORE='terravex.background-orchestrator.v1';
+ const CATALOG_MISSING='combined_building_design_catalog.pdf inspected: 225 catalogue entries extracted with source pages. Catalog previews are conceptual; engineering calculations and approvals are not implied.';
+ const CATEGORY_BY_ID={modern_mansion:'Modern / urban',penthouse:'Modern / urban',urban_apartment:'Modern / urban',classic_estate:'Classical / traditional',courtyard_house:'Classical / traditional',duplex_villa:'Flexible / multi-level',japanese_flexible:'Flexible / multi-level',tropical_villa:'Climate-responsive',biophilic_home:'Climate-responsive',resort_residence:'Climate-responsive'};
+ let jobs=[],latest=null,lastFingerprint='',timer=null,sequence=0;
+ const safe=(v)=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ const val=id=>{const e=$(id);return e?(e.type==='checkbox'?String(e.checked):String(e.value??'')):''};
+ function fingerprint(o){const s=JSON.stringify(o);let h=2166136261;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619)}return(h>>>0).toString(16).padStart(8,'0')}
+ function readPanelInputs(){
+  const out={};
+  try{
+   const nodes=Array.from(document.querySelectorAll('#page-engineering input[id], #page-engineering select[id], #page-engineering textarea[id], #tvxMansionStudio input[id], #tvxMansionStudio select[id], #tvxMansionStudio textarea[id]'));
+   nodes.sort((a,b)=>String(a.id).localeCompare(String(b.id))).forEach(el=>{
+    if(!el.id||/^engKb|^tvxDesignRegistry/.test(el.id))return;
+    out[el.id]=el.type==='checkbox'?!!el.checked:String(el.value??'');
+   });
+  }catch(_){/* Snapshot remains available with the core fields if DOM enumeration is unavailable. */}
+  return out;
+ }
+ function isTrackedInput(el){
+  if(!el||!el.id||!['INPUT','SELECT','TEXTAREA'].includes(String(el.tagName||'').toUpperCase()))return false;
+  if(/^engKb|^tvxDesignRegistry/.test(el.id))return false;
+  return !!el.closest?.('#page-engineering, #tvxMansionStudio');
+ }
+ function projectSnapshot(){
+  const studio=window.TERRAVEX_MANSION_STUDIO||{},selection=studio.getSelection?.()||{},inputRegister=studio.getInputRegister?.()||{},latestProject=studio.getLatest?.()||{};
+  const p={use:val('engUse')||latestProject.buildingUse||'residential',floors:Number(val('engFloors')||latestProject.levels||1),geometry:val('engGeometry'),layout:val('engLayoutStyle'),preset:val('tvxDesignPreset')||selection.presetId||'modern_mansion',analysisMode:val('tvxAnalysisMode')||'deep',jurisdiction:val('tvxMansionJurisdiction'),codeProfile:val('tvxMansionCodeProfile'),codeEdition:val('tvxMansionCodeEdition'),buildingUse:val('tvxMansionBuildingUse'),mansionLevels:Number(val('tvxMansionLevels')||0),shape:val('tvxMansionShape'),facade:val('tvxMansionFacadeStyle'),stair:val('tvxMansionStairType'),lift:val('tvxMansionLiftType'),configurationFingerprint:selection.configurationFingerprint||null,inputFingerprint:inputRegister.fingerprint||null,engineeringAndDesignInputs:readPanelInputs()};
+  p.fingerprint=fingerprint(p);return p;
+ }
+ function getMapping(p){
+  const kb=window.TERRAVEX_ENGINEERING_KNOWLEDGE||{},mansion=window.TERRAVEX_MANSION_STUDIO||{},preset=(mansion.designPresets||{})[p.preset];
+  const entries=[
+   {panelId:'page-engineering',name:'Engineering & Architecture Feasibility Studio',engine:'TERRAVEX_ENGINEERING_STUDIO',supported:!!window.TERRAVEX_ENGINEERING_STUDIO,inputs:['engFloors','engUse','engGeometry','engLayoutStyle'],concepts:['building typology','site envelope','massing','space programme'],methods:['calculate','makeAutoAssumptions'],outputs:['concept model','2D / 3D concept visual','HTML / DXF / JSON outputs'],implementationStatus:window.TERRAVEX_ENGINEERING_STUDIO?'IMPLEMENTED':'BLOCKED',verificationStatus:'PRELIMINARY',approvalStatus:'PENDING_PROFESSIONAL_REVIEW'},
+   {panelId:'engProjectBackgroundAnalysis',name:'Project Type & Storey Background Analysis',engine:'TERRAVEX_PROJECT_BACKGROUND_ANALYSIS + TERRAVEX_ENGINEERING_KNOWLEDGE',supported:!!kb,inputs:['engUse','engFloors','engGeometry'],concepts:['typology screening','background references','formula metadata'],methods:['rankForProject','recommend','search'],outputs:['read-only references','source provenance','screening status'],implementationStatus:kb?'IMPLEMENTED':'BLOCKED',verificationStatus:'PRELIMINARY',approvalStatus:'NOT_REVIEWED'},
+   {panelId:'tvxEngDepth',name:'Integrated Civil Engineering Analysis & Quantity System',engine:'TERRAVEX_CIVIL_ENGINEERING',supported:!!window.TERRAVEX_CIVIL_ENGINEERING,inputs:['tvxLoadFloors','tvxLoadArea','tvxDeadLoad','tvxLiveLoad','tvxGridX','tvxGridY','tvxFoundationType','tvxQa','tvxPileCapacity'],concepts:['preliminary gravity-load screening','representative frame analysis','foundation input checks','concrete / reinforcement / masonry quantities'],methods:['analyze','calculate','runSiteIntelligence','buildSheetDxf','reportObject'],outputs:['existing load / quantity monitor','A3 R12 DXF summary','HTML / JSON / CSV reports'],implementationStatus:window.TERRAVEX_CIVIL_ENGINEERING?'IMPLEMENTED':'BLOCKED',verificationStatus:'PRELIMINARY',approvalStatus:'PENDING_PROFESSIONAL_REVIEW'},
+   {panelId:'tvxMansionStudio',name:'Universal Building & Mansion Design Coordination Studio',engine:'TERRAVEX_MANSION_STUDIO',supported:!!mansion.runDesignPipeline,inputs:['tvxDesignPreset','tvxMansionLevels','tvxMansionShape','tvxMansionBuildingUse','code / stair / lift / facade inputs'],concepts:['selected design family','floor programme','vertical circulation','roof / facade','representative 2D frame','foundation / BBS screens'],methods:['applyDesignPreset','runDesignPipeline','getReport','exportDXF'],outputs:['existing visual monitor','schematic plans/elevations','JSON / CSV / HTML / DXF review outputs'],implementationStatus:mansion.runDesignPipeline?'IMPLEMENTED':'BLOCKED',verificationStatus:'PRELIMINARY',approvalStatus:'PENDING_PROFESSIONAL_REVIEW',selectedPreset:p.preset,selectedPresetAvailable:!!preset}
+  ];
+  return entries;
+ }
+ function classify(p){
+  const useMap={'residential':'architecture-building','duplex':'architecture-building','triplex':'architecture-building','commercial':'architecture-building','multinational':'architecture-building','education':'architecture-building','healthcare':'architecture-building','civic':'civil-structural','hotel':'architecture-building','mixeduse':'architecture-building','ecofriendly':'environmental-water','civilprotection':'civil-structural','industrial':'industrial-manufacturing'};
+  const supportedDisciplines=['civil-structural','architecture-building'];
+  return {problemType:p.use,storeyBand:p.floors<=5?'LOW_RISE':p.floors<=15?'MID_RISE':p.floors<=30?'HIGH_RISE':p.floors<=60?'VERY_TALL':'SPECIALIST_HEIGHT',primaryDiscipline:useMap[p.use]||'civil-structural',supportedExecutionDisciplines:supportedDisciplines,supportedPanelIds:['page-engineering','tvxEngDepth','tvxMansionStudio'],otherLibraryDisciplines:'KNOWLEDGE_ONLY / UNSUPPORTED_FOR_EXECUTION unless a real existing panel mapping is present'};
+ }
+ function conflictGate(p,retrieval){
+  const mismatch=(retrieval?.sources||[]).filter(s=>s.jurisdictionStatus==='JURISDICTION_METADATA_MISMATCH');
+  const unknown=(retrieval?.sources||[]).filter(s=>s.jurisdictionStatus==='SOURCE_JURISDICTION_UNKNOWN').length;
+  const hasCode=!!(p.codeProfile&&p.codeProfile!=='CUSTOM'&&p.jurisdiction);
+  return {status:mismatch.length?'CONFLICT_UNRESOLVED':!hasCode?'REQUIRES_EXTERNAL_DATA':'PRELIMINARY_NOT_CODE_VALIDATED',mismatchedSourceIds:mismatch.map(x=>x.id),sourceJurisdictionUnknownCount:unknown,selectedJurisdiction:p.jurisdiction||'NOT_SUPPLIED',selectedCodeProfile:p.codeProfile||'NOT_SUPPLIED',note:'No automatic code interpretation or formula conflict resolution is performed. Existing conflict guards remain review prompts; no formula is injected into a design calculation.',blocksBackgroundRecommendation:false,blocksSafetyCriticalKnowledgeUse:true};
+ }
+ function createJob(){
+  const p=projectSnapshot();if(lastFingerprint===p.fingerprint&&latest)return latest;
+  if(latest&&latest.fingerprint!==p.fingerprint){latest.jobStatus='STALE';latest.staleReason='One or more project / design / code inputs changed; downstream knowledge summary invalidated.'}
+  const t0=performance.now(),id='TVX-BG-'+new Date().toISOString().replace(/[-:.TZ]/g,'').slice(0,14)+'-'+(++sequence),stages=[];
+  const stage=(name,fn,dependsOn=[])=>{const start=performance.now();try{const result=fn();stages.push({name,dependsOn,status:'COMPLETED',durationMs:Number((performance.now()-start).toFixed(2))});return result}catch(e){stages.push({name,dependsOn,status:'FAILED',durationMs:Number((performance.now()-start).toFixed(2)),error:String(e.message||e)});throw e}};
+  let job;
+  try{
+   const snapshot=stage('INPUT_SNAPSHOT',()=>p);
+   const problem=stage('ENGINEERING_PROBLEM_CLASSIFICATION',()=>classify(snapshot),['INPUT_SNAPSHOT']);
+   const mapping=stage('EXISTING_PANEL_CAPABILITY_MAPPING',()=>getMapping(snapshot),['INPUT_SNAPSHOT','ENGINEERING_PROBLEM_CLASSIFICATION']);
+   const kb=window.TERRAVEX_ENGINEERING_KNOWLEDGE;
+   const retrieval=stage('KNOWLEDGE_RETRIEVAL_AND_METADATA_RANKING',()=>kb?.rankForProject?kb.rankForProject(snapshot):{sources:[],formulas:[],safetyGate:{status:'BLOCKED',reason:'Knowledge ranking API unavailable'}},['ENGINEERING_PROBLEM_CLASSIFICATION']);
+   const conflicts=stage('FORMULA_CODE_AND_SOURCE_CONFLICT_GATE',()=>conflictGate(snapshot,retrieval),['KNOWLEDGE_RETRIEVAL_AND_METADATA_RANKING']);
+   const design=stage('EXISTING_DESIGN_GENERATOR_CAPABILITY_CHECK',()=>{const m=window.TERRAVEX_MANSION_STUDIO||{},preset=(m.designPresets||{})[snapshot.preset],available=!!preset&&typeof m.applyDesignPreset==='function'&&typeof m.runDesignPipeline==='function';return{selectedPreset:snapshot.preset,label:preset?.label||'Unknown preset',generatorAvailable:available,generator:'Existing applyDesignPreset + runDesignPipeline only',status:available?'EXISTING_PRESET_GENERATOR_AVAILABLE':'UNSUPPORTED_FOR_EXECUTION'};},['EXISTING_PANEL_CAPABILITY_MAPPING']);
+   const duration=Number((performance.now()-t0).toFixed(2));
+   job={schemaVersion:1,engineVersion:'v58',jobId:id,fingerprint:p.fingerprint,createdAt:new Date().toISOString(),jobStatus:'COMPLETED_READ_ONLY',stages,durationMs:duration,project:snapshot,classification:problem,panelMappings:mapping,retrieval,conflictGate:conflicts,designCapability:design,status:{implementationStatus:'PARTIALLY_IMPLEMENTED',verificationStatus:'PRELIMINARY',approvalStatus:'NOT_REVIEWED'},limits:['Browser-local synchronous metadata workflow only; no server/cloud queue or autonomous worker.','No external source fetch, semantic embedding, PDF parsing, formula execution or structural calculation is performed by this orchestrator.','Knowledge records are read-only recommendations and cannot alter deterministic engineering calculations.','Professional approval remains outside this software.']};
+  }catch(e){job={jobId:id,fingerprint:p.fingerprint,createdAt:new Date().toISOString(),jobStatus:'FAILED',stages,error:String(e.message||e),status:{implementationStatus:'PARTIALLY_IMPLEMENTED',verificationStatus:'FAILED_VALIDATION',approvalStatus:'RELEASE_BLOCKED'}}}
+  jobs.unshift(job);jobs=jobs.slice(0,30);latest=job;lastFingerprint=p.fingerprint;persist();renderStatus();return job;
+ }
+ function restoreStoredJobs(){
+  try{
+   const saved=JSON.parse(localStorage.getItem(JOB_STORE)||'null');
+   if(!saved||saved.schemaVersion!==1||!Array.isArray(saved.jobs))return;
+   jobs=saved.jobs.slice(0,20).filter(j=>j&&typeof j.jobId==='string'&&typeof j.fingerprint==='string'&&j.status&&typeof j.status==='object').map(j=>({schemaVersion:1,engineVersion:String(j.engineVersion||'unknown').slice(0,20),jobId:j.jobId.slice(0,100),fingerprint:j.fingerprint.slice(0,40),createdAt:String(j.createdAt||'').slice(0,40),jobStatus:String(j.jobStatus||'RESTORED_SUMMARY').slice(0,40),durationMs:Number.isFinite(Number(j.durationMs))?Number(j.durationMs):null,status:{implementationStatus:IMPLEMENTATION.includes(j.status.implementationStatus)?j.status.implementationStatus:'PARTIALLY_IMPLEMENTED',verificationStatus:VERIFICATION.includes(j.status.verificationStatus)?j.status.verificationStatus:'UNVERIFIED',approvalStatus:APPROVAL.includes(j.status.approvalStatus)?j.status.approvalStatus:'NOT_REVIEWED'},stages:Array.isArray(j.stageNames)?j.stageNames.slice(0,20).map(x=>({name:String(x?.name||'').slice(0,100),status:String(x?.status||'').slice(0,40),dependsOn:Array.isArray(x?.dependsOn)?x.dependsOn.slice(0,10).map(y=>String(y).slice(0,100)):[]})):[],restoredSummary:true}));
+   sequence=jobs.length;
+  }catch(_){jobs=[];sequence=0;}
+ }
+ function persist(){try{localStorage.setItem(JOB_STORE,JSON.stringify({schemaVersion:1,updatedAt:new Date().toISOString(),jobs:jobs.slice(0,20).map(j=>({engineVersion:j.engineVersion||'v58',jobId:j.jobId,fingerprint:j.fingerprint,createdAt:j.createdAt,jobStatus:j.jobStatus,durationMs:j.durationMs,status:j.status,stageNames:(j.stages||[]).map(s=>({name:s.name,status:s.status,dependsOn:s.dependsOn||[]}))}))}));}catch(_){/* Browser storage may be blocked/full; in-memory workflow remains available. */}}
+ restoreStoredJobs();
+ function renderStatus(){
+  const host=$('tvxBackgroundOrchestrationStatus');if(!host||!latest)return;
+  const p=latest.project||{},r=latest.retrieval||{},c=latest.conflictGate||{},d=latest.designCapability||{},s=latest.status||{};
+  host.innerHTML='<div class="tvx-bg-orch-head"><b>NEO-ENGINE 99 BACKGROUND SERVICES · TERRAVEX EXISTING-PANEL ADAPTER</b><span>'+safe(latest.jobStatus)+'</span></div>'+
+   '<div class="tvx-bg-orch-grid"><div><small>IMPLEMENTATION</small><b>'+safe(s.implementationStatus||'—')+'</b></div><div><small>VERIFICATION</small><b>'+safe(s.verificationStatus||'—')+'</b></div><div><small>APPROVAL</small><b>'+safe(s.approvalStatus||'—')+'</b></div><div><small>JOB / LATENCY</small><b>'+safe(latest.jobId)+' · '+safe(String(latest.durationMs??'—'))+' ms</b></div></div>'+
+   '<p><b>Context:</b> '+safe(p.use||'—')+' · '+safe(String(p.floors||'—'))+' storeys · '+safe(p.preset||'—')+' · '+safe(p.jurisdiction||'jurisdiction not supplied')+' / '+safe(p.codeProfile||'code not selected')+'</p>'+
+   '<p><b>Knowledge retrieval:</b> '+safe(String((r.sources||[]).length))+' ranked source metadata records · '+safe(String((r.formulas||[]).length))+' formula candidates · '+safe(r.rankingMethod||'ranking unavailable')+'</p>'+
+   '<p><b>Design generator:</b> '+safe(d.status||'not assessed')+' · '+safe(d.label||'')+' · <b>Conflict gate:</b> '+safe(c.status||'not assessed')+'</p>'+
+   '<p class="tvx-bg-orch-limit">Read-only recommendation workflow. It does not execute engineering formulas, overwrite panel calculations, certify code compliance or approve construction. Changed inputs mark the previous knowledge job STALE.</p>';
+ }
+ function registry(){const m=window.TERRAVEX_MANSION_STUDIO||{},presets=m.designPresets||{};return Object.entries(presets).map(([id,p])=>{const generatorAvailable=typeof m.applyDesignPreset==='function'&&typeof m.runDesignPipeline==='function';return {id,name:p.label||id,category:CATEGORY_BY_ID[id]||'Existing / unclassified',generatorKey:id,generatorAvailable,configuration:{shape:p.shape||null,room:p.room||null,facade:p.facade||null,stair:p.stair||null,window:p.window||null,roof:p.roof||null,glazing:p.glazing??null,shade:p.shade??null},provenance:'architecture-form-studio.js · existing DESIGN_PRESETS configuration',implementationStatus:generatorAvailable?'IMPLEMENTED':'BLOCKED',verificationStatus:'PRELIMINARY',approvalStatus:'PENDING_PROFESSIONAL_REVIEW'};});}
+ function renderRegistry(){
+  const host=$('tvxDesignRegistryResults');if(!host)return;
+  const all=registry(),q=String(val('tvxDesignRegistrySearch')).toLowerCase().trim(),cat=val('tvxDesignRegistryCategory')||'all';
+  const rows=all.filter(x=>(cat==='all'||x.category===cat)&&(!q||[x.id,x.name,x.category,Object.values(x.configuration).join(' ')].join(' ').toLowerCase().includes(q)));
+  host.innerHTML=rows.length?'<div class="tvx-design-registry-grid">'+rows.map(x=>'<article class="tvx-design-registry-item"><div><b>'+safe(x.name)+'</b><small>'+safe(x.category)+' · '+safe(x.id)+'</small></div><p>Shape: '+safe(x.configuration.shape||'—')+' · Room: '+safe(x.configuration.room||'—')+' · Facade: '+safe(x.configuration.facade||'—')+'<br>Stair: '+safe(x.configuration.stair||'—')+' · Window: '+safe(x.configuration.window||'—')+' · Roof: '+safe(x.configuration.roof||'—')+'</p><button type="button" data-tvxd-select="'+safe(x.id)+'" '+(!x.generatorAvailable?'disabled':'')+'>Use existing generator</button><small>'+safe(x.implementationStatus)+' / '+safe(x.verificationStatus)+' / '+safe(x.approvalStatus)+'</small></article>').join('')+'</div>':'<p class="tvx-design-registry-empty">No existing source-defined preset matches this search.</p>';
+  const count=$('tvxDesignRegistryCount');if(count)count.textContent=String(all.length)+' existing code-defined presets';
+  const gate=$('tvxDesignCatalogSourceGate');if(gate)gate.innerHTML='<b>PDF DESIGN CATALOG STATUS: SOURCE INSPECTED · 225 RECORDS AVAILABLE</b><p>'+safe(CATALOG_MISSING)+'</p><p>The '+all.length+' existing Mansion Studio presets remain separately available as base generators. The PDF-derived catalog browser below holds the 225 additional selectable source entries.</p><div>Catalog registry: IMPLEMENTED · Concept preview: PRELIMINARY · Approval: PENDING PROFESSIONAL REVIEW</div>';
+ }
+ function exportRegistry(){const m=window.TERRAVEX_MANSION_STUDIO||{},data={schemaVersion:1,exportedAt:new Date().toISOString(),registrySource:'Existing project source only',entries:registry(),pdfCatalog:{source:'combined_building_design_catalog.pdf',recordCount:225,status:'SEE_TERRAVEX_DESIGN_CATALOG_V58'},warning:'This JSON export is limited to the ten original code-defined base presets. The separate PDF-derived catalog browser contains 225 source entries and exports selected design specifications independently.'};try{const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='TERRAVEX-existing-base-design-presets-v58.json';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1500)}catch(e){const host=$('tvxDesignCatalogSourceGate');if(host)host.textContent='Registry export failed: '+String(e.message||e)}}
+ function schedule(){if(timer)clearTimeout(timer);if(latest){latest.jobStatus='STALE';renderStatus()}timer=setTimeout(()=>{timer=null;createJob()},180)}
+ function init(){
+  renderRegistry();createJob();
+  $('tvxDesignRegistrySearch')?.addEventListener('input',renderRegistry);$('tvxDesignRegistryCategory')?.addEventListener('change',renderRegistry);
+  $('tvxDesignRegistryResults')?.addEventListener('click',e=>{const b=e.target.closest('[data-tvxd-select]');if(!b)return;const id=b.dataset.tvxdSelect,select=$('tvxDesignPreset');if(!select||!Object.prototype.hasOwnProperty.call(window.TERRAVEX_MANSION_STUDIO?.designPresets||{},id))return;select.value=id;select.dispatchEvent(new Event('change',{bubbles:true}));schedule();});
+  $('tvxDesignRegistryExport')?.addEventListener('click',exportRegistry);
+  document.addEventListener('input',e=>{if(isTrackedInput(e.target))schedule()},true);document.addEventListener('change',e=>{if(isTrackedInput(e.target))schedule()},true);
+  // The same existing design selector is the generator entry point; no new panel route is created.
+  if(window.MutationObserver&&$('tvxDesignSelectionMonitor')){const mo=new MutationObserver(()=>{const h=$('tvxDesignSelectionMonitor');if(h&&!h.dataset.bgObs){h.dataset.bgObs='1';schedule()}});mo.observe($('tvxDesignSelectionMonitor'),{childList:true,subtree:true});}
+ }
+ const api={release:'v58',statusVocabulary:{implementation:IMPLEMENTATION,verification:VERIFICATION,approval:APPROVAL},getLatest:()=>latest,getJobs:()=>jobs.slice(),snapshot:projectSnapshot,run:createJob,schedule,registry,exportRegistry,refreshRegistry:renderRegistry,catalogStatus:{implementationStatus:'PARTIALLY_IMPLEMENTED',verificationStatus:'PRELIMINARY',approvalStatus:'PENDING_PROFESSIONAL_REVIEW',reason:CATALOG_MISSING},panelMap:['page-engineering','engProjectBackgroundAnalysis','tvxMansionStudio','tvxDesignSelectionMonitor','tvxEngDepth','tvxMansionFrameRun']};
+ window.TERRAVEX_BACKGROUND_ORCHESTRATOR=api;
+ if(typeof document!=='undefined'){if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init,{once:true});else init()}
+})();
+
+
+
+/* TERRAVEX v58 — PDF-derived design catalog and concept-output generator.
+ * Additive integration in the existing Mansion / Engineering Design Studio.
+ * The PDF defines concepts, not pre-approved engineering designs. All visual
+ * views below are schematic illustrations; no safety-critical solver is added.
+ */
+(()=>{'use strict';
+ const $=id=>document.getElementById(id);
+ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ const SOURCE='combined_building_design_catalog.pdf';
+ const RAW_CATALOG={
+  "schemaVersion": 1,
+  "title": "Combined Building Design Catalog",
+  "pageCount": 9,
+  "recordCount": 225,
+  "source": "combined_building_design_catalog.pdf",
+  "records": [
+    {
+      "id": "cat-building-previously-suggested-regular-names-skyframe-tower",
+      "name": "SkyFrame Tower",
+      "description": "",
+      "group": "building",
+      "category": "Previously suggested regular names",
+      "pdfPage": 1,
+      "sourceSection": "Previously suggested regular names",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "building"
+    },
+    {
+      "id": "cat-building-previously-suggested-regular-names-ecovista-residence",
+      "name": "EcoVista Residence",
+      "description": "",
+      "group": "building",
+      "category": "Previously suggested regular names",
+      "pdfPage": 1,
+      "sourceSection": "Previously suggested regular names",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "building"
+    },
+    {
+      "id": "cat-building-previously-suggested-regular-names-nova-heights",
+      "name": "Nova Heights",
+      "description": "",
+      "group": "building",
+      "category": "Previously suggested regular names",
+      "pdfPage": 1,
+      "sourceSection": "Previously suggested regular names",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "building"
+    },
+    {
+      "id": "cat-building-previously-suggested-regular-names-skyline-villa",
+      "name": "Skyline Villa",
+      "description": "",
+      "group": "building",
+      "category": "Previously suggested regular names",
+      "pdfPage": 1,
+      "sourceSection": "Previously suggested regular names",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "building"
+    },
+    {
+      "id": "cat-building-previously-suggested-regular-names-urban-horizon",
+      "name": "Urban Horizon",
+      "description": "",
+      "group": "building",
+      "category": "Previously suggested regular names",
+      "pdfPage": 1,
+      "sourceSection": "Previously suggested regular names",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "building"
+    },
+    {
+      "id": "cat-building-previously-suggested-regular-names-harmony-tower",
+      "name": "Harmony Tower",
+      "description": "",
+      "group": "building",
+      "category": "Previously suggested regular names",
+      "pdfPage": 1,
+      "sourceSection": "Previously suggested regular names",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "building"
+    },
+    {
+      "id": "cat-building-advanced-building-and-facility-concepts-nexora-smart-tower",
+      "name": "Nexora Smart Tower",
+      "description": "",
+      "group": "building",
+      "category": "Advanced building and facility concepts",
+      "pdfPage": 1,
+      "sourceSection": "Advanced building and facility concepts",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "building"
+    },
+    {
+      "id": "cat-building-advanced-building-and-facility-concepts-greenpulse-net-zero-building",
+      "name": "GreenPulse Net-Zero Building",
+      "description": "",
+      "group": "building",
+      "category": "Advanced building and facility concepts",
+      "pdfPage": 1,
+      "sourceSection": "Advanced building and facility concepts",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "building"
+    },
+    {
+      "id": "cat-building-advanced-building-and-facility-concepts-aquashield-flood-resistant-tower",
+      "name": "AquaShield Flood-Resistant Tower",
+      "description": "",
+      "group": "building",
+      "category": "Advanced building and facility concepts",
+      "pdfPage": 1,
+      "sourceSection": "Advanced building and facility concepts",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "building"
+    },
+    {
+      "id": "cat-building-advanced-building-and-facility-concepts-moduflex-modular-residence",
+      "name": "ModuFlex Modular Residence",
+      "description": "",
+      "group": "building",
+      "category": "Advanced building and facility concepts",
+      "pdfPage": 1,
+      "sourceSection": "Advanced building and facility concepts",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "building"
+    },
+    {
+      "id": "cat-building-advanced-building-and-facility-concepts-seismoguard-earthquake-resistant-building",
+      "name": "SeismoGuard Earthquake-Resistant Building",
+      "description": "",
+      "group": "building",
+      "category": "Advanced building and facility concepts",
+      "pdfPage": 1,
+      "sourceSection": "Advanced building and facility concepts",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "building"
+    },
+    {
+      "id": "cat-building-advanced-building-and-facility-concepts-metrofusion-mixed-use-complex",
+      "name": "MetroFusion Mixed-Use Complex",
+      "description": "",
+      "group": "building",
+      "category": "Advanced building and facility concepts",
+      "pdfPage": 1,
+      "sourceSection": "Advanced building and facility concepts",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "building"
+    },
+    {
+      "id": "cat-building-advanced-building-and-facility-concepts-datavault-center",
+      "name": "DataVault Center",
+      "description": "",
+      "group": "building",
+      "category": "Advanced building and facility concepts",
+      "pdfPage": 1,
+      "sourceSection": "Advanced building and facility concepts",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "building"
+    },
+    {
+      "id": "cat-building-advanced-building-and-facility-concepts-agrosky-tower",
+      "name": "AgroSky Tower",
+      "description": "",
+      "group": "building",
+      "category": "Advanced building and facility concepts",
+      "pdfPage": 1,
+      "sourceSection": "Advanced building and facility concepts",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "building"
+    },
+    {
+      "id": "cat-building-advanced-building-and-facility-concepts-medicore-hospital",
+      "name": "MediCore Hospital",
+      "description": "",
+      "group": "building",
+      "category": "Advanced building and facility concepts",
+      "pdfPage": 1,
+      "sourceSection": "Advanced building and facility concepts",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "building"
+    },
+    {
+      "id": "cat-building-advanced-building-and-facility-concepts-edusphere-campus",
+      "name": "EduSphere Campus",
+      "description": "",
+      "group": "building",
+      "category": "Advanced building and facility concepts",
+      "pdfPage": 1,
+      "sourceSection": "Advanced building and facility concepts",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "building"
+    },
+    {
+      "id": "cat-building-advanced-building-and-facility-concepts-urbannest-housing",
+      "name": "UrbanNest Housing",
+      "description": "",
+      "group": "building",
+      "category": "Advanced building and facility concepts",
+      "pdfPage": 1,
+      "sourceSection": "Advanced building and facility concepts",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "building"
+    },
+    {
+      "id": "cat-building-advanced-building-and-facility-concepts-logimax-industrial-hub",
+      "name": "LogiMax Industrial Hub",
+      "description": "",
+      "group": "building",
+      "category": "Advanced building and facility concepts",
+      "pdfPage": 1,
+      "sourceSection": "Advanced building and facility concepts",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "building"
+    },
+    {
+      "id": "cat-building-advanced-building-and-facility-concepts-eldercare-residence",
+      "name": "ElderCare Residence",
+      "description": "",
+      "group": "building",
+      "category": "Advanced building and facility concepts",
+      "pdfPage": 1,
+      "sourceSection": "Advanced building and facility concepts",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "building"
+    },
+    {
+      "id": "cat-building-advanced-building-and-facility-concepts-terrapark-complex",
+      "name": "TerraPark Complex",
+      "description": "",
+      "group": "building",
+      "category": "Advanced building and facility concepts",
+      "pdfPage": 1,
+      "sourceSection": "Advanced building and facility concepts",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "building"
+    },
+    {
+      "id": "cat-building-advanced-building-and-facility-concepts-timbernova-tower",
+      "name": "TimberNova Tower",
+      "description": "",
+      "group": "building",
+      "category": "Advanced building and facility concepts",
+      "pdfPage": 1,
+      "sourceSection": "Advanced building and facility concepts",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "building"
+    },
+    {
+      "id": "cat-building-advanced-building-and-facility-concepts-rebuild-adaptive-complex",
+      "name": "ReBuild Adaptive Complex",
+      "description": "",
+      "group": "building",
+      "category": "Advanced building and facility concepts",
+      "pdfPage": 1,
+      "sourceSection": "Advanced building and facility concepts",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "building"
+    },
+    {
+      "id": "cat-building-large-scale-and-specialized-building-concepts-aeromax-international-airport",
+      "name": "AeroMax International Airport",
+      "description": "",
+      "group": "building",
+      "category": "Large-scale and specialized building concepts",
+      "pdfPage": 1,
+      "sourceSection": "Large-scale and specialized building concepts",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "building"
+    },
+    {
+      "id": "cat-building-large-scale-and-specialized-building-concepts-megamall-commercial-complex",
+      "name": "MegaMall Commercial Complex",
+      "description": "",
+      "group": "building",
+      "category": "Large-scale and specialized building concepts",
+      "pdfPage": 1,
+      "sourceSection": "Large-scale and specialized building concepts",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "building"
+    },
+    {
+      "id": "cat-building-large-scale-and-specialized-building-concepts-pharmacore-industrial-facility",
+      "name": "PharmaCore Industrial Facility",
+      "description": "",
+      "group": "building",
+      "category": "Large-scale and specialized building concepts",
+      "pdfPage": 1,
+      "sourceSection": "Large-scale and specialized building concepts",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "building"
+    },
+    {
+      "id": "cat-building-large-scale-and-specialized-building-concepts-exposphere-convention-center",
+      "name": "ExpoSphere Convention Center",
+      "description": "",
+      "group": "building",
+      "category": "Large-scale and specialized building concepts",
+      "pdfPage": 1,
+      "sourceSection": "Large-scale and specialized building concepts",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "building"
+    },
+    {
+      "id": "cat-building-large-scale-and-specialized-building-concepts-coldchain-storage-complex",
+      "name": "ColdChain Storage Complex",
+      "description": "",
+      "group": "building",
+      "category": "Large-scale and specialized building concepts",
+      "pdfPage": 1,
+      "sourceSection": "Large-scale and specialized building concepts",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "building"
+    },
+    {
+      "id": "cat-building-large-scale-and-specialized-building-concepts-titansport-arena",
+      "name": "TitanSport Arena",
+      "description": "",
+      "group": "building",
+      "category": "Large-scale and specialized building concepts",
+      "pdfPage": 1,
+      "sourceSection": "Large-scale and specialized building concepts",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "building"
+    },
+    {
+      "id": "cat-building-large-scale-and-specialized-building-concepts-grandvista-hospitality-tower",
+      "name": "GrandVista Hospitality Tower",
+      "description": "",
+      "group": "building",
+      "category": "Large-scale and specialized building concepts",
+      "pdfPage": 1,
+      "sourceSection": "Large-scale and specialized building concepts",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "building"
+    },
+    {
+      "id": "cat-building-large-scale-and-specialized-building-concepts-e-motion-mobility-hub",
+      "name": "E-Motion Mobility Hub",
+      "description": "",
+      "group": "building",
+      "category": "Large-scale and specialized building concepts",
+      "pdfPage": 1,
+      "sourceSection": "Large-scale and specialized building concepts",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "building"
+    },
+    {
+      "id": "cat-building-large-scale-and-specialized-building-concepts-aquapure-treatment-complex",
+      "name": "AquaPure Treatment Complex",
+      "description": "",
+      "group": "building",
+      "category": "Large-scale and specialized building concepts",
+      "pdfPage": 1,
+      "sourceSection": "Large-scale and specialized building concepts",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "building"
+    },
+    {
+      "id": "cat-building-large-scale-and-specialized-building-concepts-civicone-government-complex",
+      "name": "CivicOne Government Complex",
+      "description": "",
+      "group": "building",
+      "category": "Large-scale and specialized building concepts",
+      "pdfPage": 1,
+      "sourceSection": "Large-scale and specialized building concepts",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "building"
+    },
+    {
+      "id": "cat-architecture-architectural-design-categories-building-front-elevation",
+      "name": "Building Front Elevation",
+      "description": "",
+      "group": "architecture",
+      "category": "Architectural Design Categories",
+      "pdfPage": 1,
+      "sourceSection": "Architectural Design Categories",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "architectural-feature"
+    },
+    {
+      "id": "cat-architecture-architectural-design-categories-floor-plan",
+      "name": "Floor Plan",
+      "description": "",
+      "group": "architecture",
+      "category": "Architectural Design Categories",
+      "pdfPage": 1,
+      "sourceSection": "Architectural Design Categories",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "architectural-feature"
+    },
+    {
+      "id": "cat-architecture-architectural-design-categories-exterior-wall-design",
+      "name": "Exterior Wall Design",
+      "description": "",
+      "group": "architecture",
+      "category": "Architectural Design Categories",
+      "pdfPage": 1,
+      "sourceSection": "Architectural Design Categories",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "architectural-feature"
+    },
+    {
+      "id": "cat-architecture-architectural-design-categories-interior-wall-design",
+      "name": "Interior Wall Design",
+      "description": "",
+      "group": "architecture",
+      "category": "Architectural Design Categories",
+      "pdfPage": 1,
+      "sourceSection": "Architectural Design Categories",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "architectural-feature"
+    },
+    {
+      "id": "cat-architecture-architectural-design-categories-door-design",
+      "name": "Door Design",
+      "description": "",
+      "group": "architecture",
+      "category": "Architectural Design Categories",
+      "pdfPage": 1,
+      "sourceSection": "Architectural Design Categories",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "architectural-feature"
+    },
+    {
+      "id": "cat-architecture-architectural-design-categories-window-design",
+      "name": "Window Design",
+      "description": "",
+      "group": "architecture",
+      "category": "Architectural Design Categories",
+      "pdfPage": 1,
+      "sourceSection": "Architectural Design Categories",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "architectural-feature"
+    },
+    {
+      "id": "cat-architecture-architectural-design-categories-balcony-design",
+      "name": "Balcony Design",
+      "description": "",
+      "group": "architecture",
+      "category": "Architectural Design Categories",
+      "pdfPage": 1,
+      "sourceSection": "Architectural Design Categories",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "architectural-feature"
+    },
+    {
+      "id": "cat-architecture-architectural-design-categories-terrace-design",
+      "name": "Terrace Design",
+      "description": "",
+      "group": "architecture",
+      "category": "Architectural Design Categories",
+      "pdfPage": 1,
+      "sourceSection": "Architectural Design Categories",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "architectural-feature"
+    },
+    {
+      "id": "cat-architecture-architectural-design-categories-ceiling-design",
+      "name": "Ceiling Design",
+      "description": "",
+      "group": "architecture",
+      "category": "Architectural Design Categories",
+      "pdfPage": 1,
+      "sourceSection": "Architectural Design Categories",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "architectural-feature"
+    },
+    {
+      "id": "cat-architecture-architectural-design-categories-living-room-design",
+      "name": "Living Room Design",
+      "description": "",
+      "group": "architecture",
+      "category": "Architectural Design Categories",
+      "pdfPage": 1,
+      "sourceSection": "Architectural Design Categories",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "architectural-feature"
+    },
+    {
+      "id": "cat-architecture-architectural-design-categories-bedroom-design",
+      "name": "Bedroom Design",
+      "description": "",
+      "group": "architecture",
+      "category": "Architectural Design Categories",
+      "pdfPage": 1,
+      "sourceSection": "Architectural Design Categories",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "architectural-feature"
+    },
+    {
+      "id": "cat-architecture-architectural-design-categories-kitchen-design",
+      "name": "Kitchen Design",
+      "description": "",
+      "group": "architecture",
+      "category": "Architectural Design Categories",
+      "pdfPage": 1,
+      "sourceSection": "Architectural Design Categories",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "architectural-feature"
+    },
+    {
+      "id": "cat-architecture-architectural-design-categories-bathroom-design",
+      "name": "Bathroom Design",
+      "description": "",
+      "group": "architecture",
+      "category": "Architectural Design Categories",
+      "pdfPage": 2,
+      "sourceSection": "Architectural Design Categories",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "architectural-feature"
+    },
+    {
+      "id": "cat-architecture-architectural-design-categories-dining-room-design",
+      "name": "Dining Room Design",
+      "description": "",
+      "group": "architecture",
+      "category": "Architectural Design Categories",
+      "pdfPage": 2,
+      "sourceSection": "Architectural Design Categories",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "architectural-feature"
+    },
+    {
+      "id": "cat-architecture-architectural-design-categories-office-room-design",
+      "name": "Office Room Design",
+      "description": "",
+      "group": "architecture",
+      "category": "Architectural Design Categories",
+      "pdfPage": 2,
+      "sourceSection": "Architectural Design Categories",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "architectural-feature"
+    },
+    {
+      "id": "cat-architecture-architectural-design-categories-lighting-design",
+      "name": "Lighting Design",
+      "description": "",
+      "group": "architecture",
+      "category": "Architectural Design Categories",
+      "pdfPage": 2,
+      "sourceSection": "Architectural Design Categories",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "architectural-feature"
+    },
+    {
+      "id": "cat-architecture-architectural-design-categories-swimming-pool-design",
+      "name": "Swimming Pool Design",
+      "description": "",
+      "group": "architecture",
+      "category": "Architectural Design Categories",
+      "pdfPage": 2,
+      "sourceSection": "Architectural Design Categories",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "architectural-feature"
+    },
+    {
+      "id": "cat-architecture-architectural-design-categories-garden-landscape-design",
+      "name": "Garden & Landscape Design",
+      "description": "",
+      "group": "architecture",
+      "category": "Architectural Design Categories",
+      "pdfPage": 2,
+      "sourceSection": "Architectural Design Categories",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "architectural-feature"
+    },
+    {
+      "id": "cat-architecture-architectural-design-categories-parking-area-design",
+      "name": "Parking Area Design",
+      "description": "",
+      "group": "architecture",
+      "category": "Architectural Design Categories",
+      "pdfPage": 2,
+      "sourceSection": "Architectural Design Categories",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "architectural-feature"
+    },
+    {
+      "id": "cat-architecture-architectural-design-categories-boundary-wall-design",
+      "name": "Boundary Wall Design",
+      "description": "",
+      "group": "architecture",
+      "category": "Architectural Design Categories",
+      "pdfPage": 2,
+      "sourceSection": "Architectural Design Categories",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "architectural-feature"
+    },
+    {
+      "id": "cat-architecture-architectural-design-categories-main-gate-design",
+      "name": "Main Gate Design",
+      "description": "",
+      "group": "architecture",
+      "category": "Architectural Design Categories",
+      "pdfPage": 2,
+      "sourceSection": "Architectural Design Categories",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "architectural-feature"
+    },
+    {
+      "id": "cat-architecture-architectural-design-categories-driveway-design",
+      "name": "Driveway Design",
+      "description": "",
+      "group": "architecture",
+      "category": "Architectural Design Categories",
+      "pdfPage": 2,
+      "sourceSection": "Architectural Design Categories",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "architectural-feature"
+    },
+    {
+      "id": "cat-architecture-architectural-design-categories-outdoor-lighting-design",
+      "name": "Outdoor Lighting Design",
+      "description": "",
+      "group": "architecture",
+      "category": "Architectural Design Categories",
+      "pdfPage": 2,
+      "sourceSection": "Architectural Design Categories",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "architectural-feature"
+    },
+    {
+      "id": "cat-architecture-architectural-design-categories-smart-home-automation-design",
+      "name": "Smart Home Automation Design",
+      "description": "",
+      "group": "architecture",
+      "category": "Architectural Design Categories",
+      "pdfPage": 2,
+      "sourceSection": "Architectural Design Categories",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "architectural-feature"
+    },
+    {
+      "id": "cat-architecture-architectural-design-categories-solar-panel-design",
+      "name": "Solar Panel Design",
+      "description": "",
+      "group": "architecture",
+      "category": "Architectural Design Categories",
+      "pdfPage": 2,
+      "sourceSection": "Architectural Design Categories",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "architectural-feature"
+    },
+    {
+      "id": "cat-architecture-architectural-design-categories-rainwater-harvesting-design",
+      "name": "Rainwater Harvesting Design",
+      "description": "",
+      "group": "architecture",
+      "category": "Architectural Design Categories",
+      "pdfPage": 2,
+      "sourceSection": "Architectural Design Categories",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "architectural-feature"
+    },
+    {
+      "id": "cat-architecture-architectural-design-categories-ventilation-design",
+      "name": "Ventilation Design",
+      "description": "",
+      "group": "architecture",
+      "category": "Architectural Design Categories",
+      "pdfPage": 2,
+      "sourceSection": "Architectural Design Categories",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "architectural-feature"
+    },
+    {
+      "id": "cat-architecture-architectural-design-categories-hvac-design",
+      "name": "HVAC Design",
+      "description": "",
+      "group": "architecture",
+      "category": "Architectural Design Categories",
+      "pdfPage": 2,
+      "sourceSection": "Architectural Design Categories",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "architectural-feature"
+    },
+    {
+      "id": "cat-architecture-architectural-design-categories-fire-safety-design",
+      "name": "Fire Safety Design",
+      "description": "",
+      "group": "architecture",
+      "category": "Architectural Design Categories",
+      "pdfPage": 2,
+      "sourceSection": "Architectural Design Categories",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "architectural-feature"
+    },
+    {
+      "id": "cat-architecture-architectural-design-categories-cctv-security-design",
+      "name": "CCTV & Security Design",
+      "description": "",
+      "group": "architecture",
+      "category": "Architectural Design Categories",
+      "pdfPage": 2,
+      "sourceSection": "Architectural Design Categories",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "architectural-feature"
+    },
+    {
+      "id": "cat-architecture-architectural-design-categories-elevator-design",
+      "name": "Elevator Design",
+      "description": "",
+      "group": "architecture",
+      "category": "Architectural Design Categories",
+      "pdfPage": 2,
+      "sourceSection": "Architectural Design Categories",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "architectural-feature"
+    },
+    {
+      "id": "cat-architecture-architectural-design-categories-soundproofing-design",
+      "name": "Soundproofing Design",
+      "description": "",
+      "group": "architecture",
+      "category": "Architectural Design Categories",
+      "pdfPage": 2,
+      "sourceSection": "Architectural Design Categories",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "architectural-feature"
+    },
+    {
+      "id": "cat-architecture-architectural-design-categories-green-building-design",
+      "name": "Green Building Design",
+      "description": "",
+      "group": "architecture",
+      "category": "Architectural Design Categories",
+      "pdfPage": 2,
+      "sourceSection": "Architectural Design Categories",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "architectural-feature"
+    },
+    {
+      "id": "cat-staircase-staircase-design-types-floating-staircase",
+      "name": "Floating Staircase",
+      "description": "",
+      "group": "staircase",
+      "category": "Staircase Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Staircase Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "staircase"
+    },
+    {
+      "id": "cat-staircase-staircase-design-types-cantilever-staircase",
+      "name": "Cantilever Staircase",
+      "description": "",
+      "group": "staircase",
+      "category": "Staircase Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Staircase Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "staircase"
+    },
+    {
+      "id": "cat-staircase-staircase-design-types-spiral-staircase",
+      "name": "Spiral Staircase",
+      "description": "",
+      "group": "staircase",
+      "category": "Staircase Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Staircase Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "staircase"
+    },
+    {
+      "id": "cat-staircase-staircase-design-types-helical-staircase",
+      "name": "Helical Staircase",
+      "description": "",
+      "group": "staircase",
+      "category": "Staircase Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Staircase Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "staircase"
+    },
+    {
+      "id": "cat-staircase-staircase-design-types-glass-staircase",
+      "name": "Glass Staircase",
+      "description": "",
+      "group": "staircase",
+      "category": "Staircase Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Staircase Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "staircase"
+    },
+    {
+      "id": "cat-staircase-staircase-design-types-u-shaped-staircase",
+      "name": "U-Shaped Staircase",
+      "description": "",
+      "group": "staircase",
+      "category": "Staircase Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Staircase Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "staircase"
+    },
+    {
+      "id": "cat-staircase-staircase-design-types-l-shaped-staircase",
+      "name": "L-Shaped Staircase",
+      "description": "",
+      "group": "staircase",
+      "category": "Staircase Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Staircase Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "staircase"
+    },
+    {
+      "id": "cat-staircase-staircase-design-types-straight-flight-staircase",
+      "name": "Straight-Flight Staircase",
+      "description": "",
+      "group": "staircase",
+      "category": "Staircase Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Staircase Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "staircase"
+    },
+    {
+      "id": "cat-staircase-staircase-design-types-double-helix-staircase",
+      "name": "Double-Helix Staircase",
+      "description": "",
+      "group": "staircase",
+      "category": "Staircase Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Staircase Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "staircase"
+    },
+    {
+      "id": "cat-staircase-staircase-design-types-scissor-staircase",
+      "name": "Scissor Staircase",
+      "description": "",
+      "group": "staircase",
+      "category": "Staircase Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Staircase Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "staircase"
+    },
+    {
+      "id": "cat-staircase-staircase-design-types-mono-stringer-staircase",
+      "name": "Mono-Stringer Staircase",
+      "description": "",
+      "group": "staircase",
+      "category": "Staircase Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Staircase Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "staircase"
+    },
+    {
+      "id": "cat-staircase-staircase-design-types-zigzag-staircase",
+      "name": "Zigzag Staircase",
+      "description": "",
+      "group": "staircase",
+      "category": "Staircase Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Staircase Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "staircase"
+    },
+    {
+      "id": "cat-staircase-staircase-design-types-curved-staircase",
+      "name": "Curved Staircase",
+      "description": "",
+      "group": "staircase",
+      "category": "Staircase Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Staircase Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "staircase"
+    },
+    {
+      "id": "cat-staircase-staircase-design-types-geometric-staircase",
+      "name": "Geometric Staircase",
+      "description": "",
+      "group": "staircase",
+      "category": "Staircase Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Staircase Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "staircase"
+    },
+    {
+      "id": "cat-staircase-staircase-design-types-open-riser-staircase",
+      "name": "Open-Riser Staircase",
+      "description": "",
+      "group": "staircase",
+      "category": "Staircase Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Staircase Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "staircase"
+    },
+    {
+      "id": "cat-staircase-staircase-design-types-winder-staircase",
+      "name": "Winder Staircase",
+      "description": "",
+      "group": "staircase",
+      "category": "Staircase Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Staircase Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "staircase"
+    },
+    {
+      "id": "cat-staircase-staircase-design-types-dog-legged-staircase",
+      "name": "Dog-Legged Staircase",
+      "description": "",
+      "group": "staircase",
+      "category": "Staircase Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Staircase Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "staircase"
+    },
+    {
+      "id": "cat-staircase-staircase-design-types-split-staircase",
+      "name": "Split Staircase",
+      "description": "",
+      "group": "staircase",
+      "category": "Staircase Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Staircase Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "staircase"
+    },
+    {
+      "id": "cat-staircase-staircase-design-types-suspended-staircase",
+      "name": "Suspended Staircase",
+      "description": "",
+      "group": "staircase",
+      "category": "Staircase Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Staircase Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "staircase"
+    },
+    {
+      "id": "cat-staircase-staircase-design-types-smart-modular-staircase",
+      "name": "Smart Modular Staircase",
+      "description": "",
+      "group": "staircase",
+      "category": "Staircase Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Staircase Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "staircase"
+    },
+    {
+      "id": "cat-window-window-design-types-panoramic-glass-window",
+      "name": "Panoramic Glass Window",
+      "description": "",
+      "group": "window",
+      "category": "Window Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Window Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "window"
+    },
+    {
+      "id": "cat-window-window-design-types-floor-to-ceiling-window",
+      "name": "Floor-to-Ceiling Window",
+      "description": "",
+      "group": "window",
+      "category": "Window Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Window Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "window"
+    },
+    {
+      "id": "cat-window-window-design-types-sliding-window",
+      "name": "Sliding Window",
+      "description": "",
+      "group": "window",
+      "category": "Window Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Window Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "window"
+    },
+    {
+      "id": "cat-window-window-design-types-casement-window",
+      "name": "Casement Window",
+      "description": "",
+      "group": "window",
+      "category": "Window Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Window Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "window"
+    },
+    {
+      "id": "cat-window-window-design-types-tilt-and-turn-window",
+      "name": "Tilt-and-Turn Window",
+      "description": "",
+      "group": "window",
+      "category": "Window Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Window Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "window"
+    },
+    {
+      "id": "cat-window-window-design-types-bay-window",
+      "name": "Bay Window",
+      "description": "",
+      "group": "window",
+      "category": "Window Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Window Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "window"
+    },
+    {
+      "id": "cat-window-window-design-types-bow-window",
+      "name": "Bow Window",
+      "description": "",
+      "group": "window",
+      "category": "Window Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Window Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "window"
+    },
+    {
+      "id": "cat-window-window-design-types-corner-glass-window",
+      "name": "Corner Glass Window",
+      "description": "",
+      "group": "window",
+      "category": "Window Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Window Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "window"
+    },
+    {
+      "id": "cat-window-window-design-types-frameless-glass-window",
+      "name": "Frameless Glass Window",
+      "description": "",
+      "group": "window",
+      "category": "Window Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Window Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "window"
+    },
+    {
+      "id": "cat-window-window-design-types-smart-electrochromic-window",
+      "name": "Smart Electrochromic Window",
+      "description": "",
+      "group": "window",
+      "category": "Window Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Window Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "window"
+    },
+    {
+      "id": "cat-window-window-design-types-skylight",
+      "name": "Skylight",
+      "description": "",
+      "group": "window",
+      "category": "Window Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Window Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "window"
+    },
+    {
+      "id": "cat-window-window-design-types-clerestory-window",
+      "name": "Clerestory Window",
+      "description": "",
+      "group": "window",
+      "category": "Window Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Window Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "window"
+    },
+    {
+      "id": "cat-window-window-design-types-louvered-window",
+      "name": "Louvered Window",
+      "description": "",
+      "group": "window",
+      "category": "Window Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Window Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "window"
+    },
+    {
+      "id": "cat-window-window-design-types-pivot-window",
+      "name": "Pivot Window",
+      "description": "",
+      "group": "window",
+      "category": "Window Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Window Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "window"
+    },
+    {
+      "id": "cat-window-window-design-types-folding-window",
+      "name": "Folding Window",
+      "description": "",
+      "group": "window",
+      "category": "Window Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Window Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "window"
+    },
+    {
+      "id": "cat-window-window-design-types-arched-window",
+      "name": "Arched Window",
+      "description": "",
+      "group": "window",
+      "category": "Window Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Window Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "window"
+    },
+    {
+      "id": "cat-window-window-design-types-circular-round-window",
+      "name": "Circular/Round Window",
+      "description": "",
+      "group": "window",
+      "category": "Window Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Window Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "window"
+    },
+    {
+      "id": "cat-window-window-design-types-double-glazed-window",
+      "name": "Double-Glazed Window",
+      "description": "",
+      "group": "window",
+      "category": "Window Design Types",
+      "pdfPage": 2,
+      "sourceSection": "Window Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "window"
+    },
+    {
+      "id": "cat-window-window-design-types-acoustic-insulated-window",
+      "name": "Acoustic-Insulated Window",
+      "description": "",
+      "group": "window",
+      "category": "Window Design Types",
+      "pdfPage": 3,
+      "sourceSection": "Window Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "window"
+    },
+    {
+      "id": "cat-window-window-design-types-solar-powered-smart-window",
+      "name": "Solar-Powered Smart Window",
+      "description": "",
+      "group": "window",
+      "category": "Window Design Types",
+      "pdfPage": 3,
+      "sourceSection": "Window Design Types",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_ONLY",
+      "generatorFamily": "window"
+    },
+    {
+      "id": "cat-future-structural-structural-ai-optimized-diagrid-structure",
+      "name": "AI-Optimized Diagrid Structure",
+      "description": "Diagrid frame optimized for material efficiency and lateral stability.",
+      "group": "future-structural",
+      "category": "Structural Design",
+      "categoryId": "structural",
+      "pdfPage": 4,
+      "sourceSection": "Structural Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "structural"
+    },
+    {
+      "id": "cat-future-structural-structural-exoskeleton-structural-system",
+      "name": "Exoskeleton Structural System",
+      "description": "External structural frame that reduces internal column demands.",
+      "group": "future-structural",
+      "category": "Structural Design",
+      "categoryId": "structural",
+      "pdfPage": 4,
+      "sourceSection": "Structural Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "structural"
+    },
+    {
+      "id": "cat-future-structural-structural-mega-frame-structural-system",
+      "name": "Mega-Frame Structural System",
+      "description": "Large transfer frames and mega-columns for tall or complex buildings.",
+      "group": "future-structural",
+      "category": "Structural Design",
+      "categoryId": "structural",
+      "pdfPage": 4,
+      "sourceSection": "Structural Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "structural"
+    },
+    {
+      "id": "cat-future-structural-structural-tube-in-tube-structural-system",
+      "name": "Tube-in-Tube Structural System",
+      "description": "Interacting perimeter and core tube systems for high-rise buildings.",
+      "group": "future-structural",
+      "category": "Structural Design",
+      "categoryId": "structural",
+      "pdfPage": 4,
+      "sourceSection": "Structural Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "structural"
+    },
+    {
+      "id": "cat-future-structural-structural-bundled-tube-structure",
+      "name": "Bundled Tube Structure",
+      "description": "Multiple interconnected structural tubes for tall towers.",
+      "group": "future-structural",
+      "category": "Structural Design",
+      "categoryId": "structural",
+      "pdfPage": 4,
+      "sourceSection": "Structural Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "structural"
+    },
+    {
+      "id": "cat-future-structural-structural-core-and-outrigger-system",
+      "name": "Core-and-Outrigger System",
+      "description": "Outriggers connect the core to perimeter columns to improve stiffness.",
+      "group": "future-structural",
+      "category": "Structural Design",
+      "categoryId": "structural",
+      "pdfPage": 4,
+      "sourceSection": "Structural Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "structural"
+    },
+    {
+      "id": "cat-future-structural-structural-hybrid-steelconcrete-structure",
+      "name": "Hybrid Steel–Concrete Structure",
+      "description": "Composite system combining steel and concrete components.",
+      "group": "future-structural",
+      "category": "Structural Design",
+      "categoryId": "structural",
+      "pdfPage": 4,
+      "sourceSection": "Structural Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "structural"
+    },
+    {
+      "id": "cat-future-structural-structural-modular-volumetric-structural-system",
+      "name": "Modular Volumetric Structural System",
+      "description": "Factory-made structural modules assembled on site.",
+      "group": "future-structural",
+      "category": "Structural Design",
+      "categoryId": "structural",
+      "pdfPage": 4,
+      "sourceSection": "Structural Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "structural"
+    },
+    {
+      "id": "cat-future-structural-structural-3d-printed-concrete-structural-system",
+      "name": "3D-Printed Concrete Structural System",
+      "description": "Digitally fabricated components requiring validated materials and methods.",
+      "group": "future-structural",
+      "category": "Structural Design",
+      "categoryId": "structural",
+      "pdfPage": 4,
+      "sourceSection": "Structural Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "structural"
+    },
+    {
+      "id": "cat-future-structural-structural-adaptive-kinetic-structural-system",
+      "name": "Adaptive/Kinetic Structural System",
+      "description": "Movable components responding to defined environmental conditions.",
+      "group": "future-structural",
+      "category": "Structural Design",
+      "categoryId": "structural",
+      "pdfPage": 4,
+      "sourceSection": "Structural Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "structural"
+    },
+    {
+      "id": "cat-future-structural-structural-deployable-lightweight-structure",
+      "name": "Deployable Lightweight Structure",
+      "description": "Transformable structures for temporary or flexible-use spaces.",
+      "group": "future-structural",
+      "category": "Structural Design",
+      "categoryId": "structural",
+      "pdfPage": 4,
+      "sourceSection": "Structural Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "structural"
+    },
+    {
+      "id": "cat-future-structural-structural-cable-net-and-tensile-structure",
+      "name": "Cable-Net and Tensile Structure",
+      "description": "Cable-supported systems for long-span roofs and canopies.",
+      "group": "future-structural",
+      "category": "Structural Design",
+      "categoryId": "structural",
+      "pdfPage": 4,
+      "sourceSection": "Structural Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "structural"
+    },
+    {
+      "id": "cat-future-structural-structural-grid-shell-structure",
+      "name": "Grid-Shell Structure",
+      "description": "Curved lattice shell for efficient long-span enclosure.",
+      "group": "future-structural",
+      "category": "Structural Design",
+      "categoryId": "structural",
+      "pdfPage": 4,
+      "sourceSection": "Structural Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "structural"
+    },
+    {
+      "id": "cat-future-structural-structural-mass-timber-hybrid-structure",
+      "name": "Mass-Timber Hybrid Structure",
+      "description": "Engineered timber combined with steel or concrete.",
+      "group": "future-structural",
+      "category": "Structural Design",
+      "categoryId": "structural",
+      "pdfPage": 4,
+      "sourceSection": "Structural Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "structural"
+    },
+    {
+      "id": "cat-future-structural-structural-performance-based-seismic-structural-system",
+      "name": "Performance-Based Seismic Structural System",
+      "description": "Seismic design based on defined performance objectives and nonlinear assessment.",
+      "group": "future-structural",
+      "category": "Structural Design",
+      "categoryId": "structural",
+      "pdfPage": 4,
+      "sourceSection": "Structural Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "structural"
+    },
+    {
+      "id": "cat-future-structural-foundation-ai-assisted-raft-foundation",
+      "name": "AI-Assisted Raft Foundation",
+      "description": "Raft geometry and reinforcement optimized using verified soil and load data.",
+      "group": "future-structural",
+      "category": "Foundation Design",
+      "categoryId": "foundation",
+      "pdfPage": 4,
+      "sourceSection": "Foundation Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "foundation"
+    },
+    {
+      "id": "cat-future-structural-foundation-piled-raft-foundation",
+      "name": "Piled Raft Foundation",
+      "description": "Combined raft and pile system for settlement and load control.",
+      "group": "future-structural",
+      "category": "Foundation Design",
+      "categoryId": "foundation",
+      "pdfPage": 4,
+      "sourceSection": "Foundation Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "foundation"
+    },
+    {
+      "id": "cat-future-structural-foundation-micropile-foundation-system",
+      "name": "Micropile Foundation System",
+      "description": "Small-diameter piles for restricted-access or retrofit projects.",
+      "group": "future-structural",
+      "category": "Foundation Design",
+      "categoryId": "foundation",
+      "pdfPage": 4,
+      "sourceSection": "Foundation Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "foundation"
+    },
+    {
+      "id": "cat-future-structural-foundation-energy-pile-foundation",
+      "name": "Energy Pile Foundation",
+      "description": "Foundation piles integrated with ground-source thermal exchange.",
+      "group": "future-structural",
+      "category": "Foundation Design",
+      "categoryId": "foundation",
+      "pdfPage": 4,
+      "sourceSection": "Foundation Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "foundation"
+    },
+    {
+      "id": "cat-future-structural-foundation-barrette-foundation",
+      "name": "Barrette Foundation",
+      "description": "Deep foundation elements for high axial and lateral demands.",
+      "group": "future-structural",
+      "category": "Foundation Design",
+      "categoryId": "foundation",
+      "pdfPage": 4,
+      "sourceSection": "Foundation Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "foundation"
+    },
+    {
+      "id": "cat-future-structural-foundation-suction-caisson-foundation",
+      "name": "Suction Caisson Foundation",
+      "description": "Caisson foundation for suitable offshore and marine ground conditions.",
+      "group": "future-structural",
+      "category": "Foundation Design",
+      "categoryId": "foundation",
+      "pdfPage": 5,
+      "sourceSection": "Foundation Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "foundation"
+    },
+    {
+      "id": "cat-future-structural-foundation-large-diameter-drilled-shaft-foundation",
+      "name": "Large-Diameter Drilled Shaft Foundation",
+      "description": "Deep bored shafts for substantial structural loads.",
+      "group": "future-structural",
+      "category": "Foundation Design",
+      "categoryId": "foundation",
+      "pdfPage": 5,
+      "sourceSection": "Foundation Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "foundation"
+    },
+    {
+      "id": "cat-future-structural-foundation-compensated-floating-foundation",
+      "name": "Compensated Floating Foundation",
+      "description": "Excavation and foundation system designed to manage net ground pressure.",
+      "group": "future-structural",
+      "category": "Foundation Design",
+      "categoryId": "foundation",
+      "pdfPage": 5,
+      "sourceSection": "Foundation Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "foundation"
+    },
+    {
+      "id": "cat-future-structural-foundation-ground-improved-raft-foundation",
+      "name": "Ground-Improved Raft Foundation",
+      "description": "Raft supported by engineered ground improvement.",
+      "group": "future-structural",
+      "category": "Foundation Design",
+      "categoryId": "foundation",
+      "pdfPage": 5,
+      "sourceSection": "Foundation Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "foundation"
+    },
+    {
+      "id": "cat-future-structural-foundation-hybrid-pilecaisson-foundation",
+      "name": "Hybrid Pile–Caisson Foundation",
+      "description": "Combined deep-foundation concept selected for site conditions.",
+      "group": "future-structural",
+      "category": "Foundation Design",
+      "categoryId": "foundation",
+      "pdfPage": 5,
+      "sourceSection": "Foundation Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "foundation"
+    },
+    {
+      "id": "cat-future-structural-foundation-seismic-isolated-foundation-interface",
+      "name": "Seismic-Isolated Foundation Interface",
+      "description": "Foundation-level isolation concept requiring specialist seismic design.",
+      "group": "future-structural",
+      "category": "Foundation Design",
+      "categoryId": "foundation",
+      "pdfPage": 5,
+      "sourceSection": "Foundation Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "foundation"
+    },
+    {
+      "id": "cat-future-structural-foundation-underpinning-and-retrofit-foundation",
+      "name": "Underpinning and Retrofit Foundation",
+      "description": "Staged foundation strengthening for existing structures.",
+      "group": "future-structural",
+      "category": "Foundation Design",
+      "categoryId": "foundation",
+      "pdfPage": 5,
+      "sourceSection": "Foundation Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "foundation"
+    },
+    {
+      "id": "cat-future-structural-foundation-modular-precast-foundation-system",
+      "name": "Modular Precast Foundation System",
+      "description": "Factory-produced foundation units with engineered connections.",
+      "group": "future-structural",
+      "category": "Foundation Design",
+      "categoryId": "foundation",
+      "pdfPage": 5,
+      "sourceSection": "Foundation Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "foundation"
+    },
+    {
+      "id": "cat-future-structural-foundation-offshore-suction-bucket-foundation",
+      "name": "Offshore Suction-Bucket Foundation",
+      "description": "Bucket foundation for suitable offshore structures and seabed conditions.",
+      "group": "future-structural",
+      "category": "Foundation Design",
+      "categoryId": "foundation",
+      "pdfPage": 5,
+      "sourceSection": "Foundation Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "foundation"
+    },
+    {
+      "id": "cat-future-structural-foundation-smart-instrumented-foundation",
+      "name": "Smart Instrumented Foundation",
+      "description": "Foundation with settlement, tilt, strain or pore-pressure monitoring.",
+      "group": "future-structural",
+      "category": "Foundation Design",
+      "categoryId": "foundation",
+      "pdfPage": 5,
+      "sourceSection": "Foundation Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "foundation"
+    },
+    {
+      "id": "cat-future-structural-column-high-strength-concrete-mega-column",
+      "name": "High-Strength Concrete Mega-Column",
+      "description": "Large-capacity reinforced concrete column for major loads.",
+      "group": "future-structural",
+      "category": "Column Design",
+      "categoryId": "column",
+      "pdfPage": 5,
+      "sourceSection": "Column Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "column"
+    },
+    {
+      "id": "cat-future-structural-column-concrete-filled-steel-tube-column",
+      "name": "Concrete-Filled Steel Tube Column",
+      "description": "Composite steel tube and concrete column.",
+      "group": "future-structural",
+      "category": "Column Design",
+      "categoryId": "column",
+      "pdfPage": 5,
+      "sourceSection": "Column Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "column"
+    },
+    {
+      "id": "cat-future-structural-column-double-skin-composite-column",
+      "name": "Double-Skin Composite Column",
+      "description": "Inner and outer steel tubes with concrete infill.",
+      "group": "future-structural",
+      "category": "Column Design",
+      "categoryId": "column",
+      "pdfPage": 5,
+      "sourceSection": "Column Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "column"
+    },
+    {
+      "id": "cat-future-structural-column-steelconcrete-encased-composite-column",
+      "name": "Steel–Concrete Encased Composite Column",
+      "description": "Steel section encased in reinforced concrete.",
+      "group": "future-structural",
+      "category": "Column Design",
+      "categoryId": "column",
+      "pdfPage": 5,
+      "sourceSection": "Column Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "column"
+    },
+    {
+      "id": "cat-future-structural-column-optimized-tapered-column",
+      "name": "Optimized Tapered Column",
+      "description": "Variable cross-section matched to demand along its height.",
+      "group": "future-structural",
+      "category": "Column Design",
+      "categoryId": "column",
+      "pdfPage": 5,
+      "sourceSection": "Column Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "column"
+    },
+    {
+      "id": "cat-future-structural-column-buckling-restrained-composite-column",
+      "name": "Buckling-Restrained Composite Column",
+      "description": "Column concept with enhanced cyclic and stability performance.",
+      "group": "future-structural",
+      "category": "Column Design",
+      "categoryId": "column",
+      "pdfPage": 5,
+      "sourceSection": "Column Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "column"
+    },
+    {
+      "id": "cat-future-structural-column-seismic-ductile-column",
+      "name": "Seismic-Ductile Column",
+      "description": "Column detailed for ductile response under seismic actions.",
+      "group": "future-structural",
+      "category": "Column Design",
+      "categoryId": "column",
+      "pdfPage": 5,
+      "sourceSection": "Column Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "column"
+    },
+    {
+      "id": "cat-future-structural-column-fiber-reinforced-concrete-column",
+      "name": "Fiber-Reinforced Concrete Column",
+      "description": "Column using qualified fiber-reinforced concrete properties.",
+      "group": "future-structural",
+      "category": "Column Design",
+      "categoryId": "column",
+      "pdfPage": 5,
+      "sourceSection": "Column Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "column"
+    },
+    {
+      "id": "cat-future-structural-column-precast-segmental-column",
+      "name": "Precast Segmental Column",
+      "description": "Factory-made segments connected through engineered joints.",
+      "group": "future-structural",
+      "category": "Column Design",
+      "categoryId": "column",
+      "pdfPage": 5,
+      "sourceSection": "Column Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "column"
+    },
+    {
+      "id": "cat-future-structural-column-hollow-core-structural-column",
+      "name": "Hollow-Core Structural Column",
+      "description": "Hollow section designed to meet strength and detailing requirements.",
+      "group": "future-structural",
+      "category": "Column Design",
+      "categoryId": "column",
+      "pdfPage": 5,
+      "sourceSection": "Column Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "column"
+    },
+    {
+      "id": "cat-future-structural-column-branched-v-shaped-transfer-column",
+      "name": "Branched/V-Shaped Transfer Column",
+      "description": "Architectural branching column transferring loads to supports.",
+      "group": "future-structural",
+      "category": "Column Design",
+      "categoryId": "column",
+      "pdfPage": 5,
+      "sourceSection": "Column Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "column"
+    },
+    {
+      "id": "cat-future-structural-column-mega-braced-perimeter-column",
+      "name": "Mega-Braced Perimeter Column",
+      "description": "Perimeter column integrated with a large bracing system.",
+      "group": "future-structural",
+      "category": "Column Design",
+      "categoryId": "column",
+      "pdfPage": 5,
+      "sourceSection": "Column Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "column"
+    },
+    {
+      "id": "cat-future-structural-column-frp-confined-retrofit-column",
+      "name": "FRP-Confined Retrofit Column",
+      "description": "Existing column strengthened using fiber-reinforced polymer.",
+      "group": "future-structural",
+      "category": "Column Design",
+      "categoryId": "column",
+      "pdfPage": 5,
+      "sourceSection": "Column Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "column"
+    },
+    {
+      "id": "cat-future-structural-column-smart-sensor-embedded-column",
+      "name": "Smart Sensor-Embedded Column",
+      "description": "Column with embedded sensing for strain or condition monitoring.",
+      "group": "future-structural",
+      "category": "Column Design",
+      "categoryId": "column",
+      "pdfPage": 5,
+      "sourceSection": "Column Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "column"
+    },
+    {
+      "id": "cat-future-structural-column-topology-optimized-column",
+      "name": "Topology-Optimized Column",
+      "description": "Material layout optimized under loads and fabrication limits.",
+      "group": "future-structural",
+      "category": "Column Design",
+      "categoryId": "column",
+      "pdfPage": 6,
+      "sourceSection": "Column Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "column"
+    },
+    {
+      "id": "cat-future-structural-beam-post-tensioned-long-span-beam",
+      "name": "Post-Tensioned Long-Span Beam",
+      "description": "Prestressed beam for longer spans and controlled deflection.",
+      "group": "future-structural",
+      "category": "Beam Design",
+      "categoryId": "beam",
+      "pdfPage": 6,
+      "sourceSection": "Beam Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "beam"
+    },
+    {
+      "id": "cat-future-structural-beam-hybrid-steelconcrete-composite-beam",
+      "name": "Hybrid Steel–Concrete Composite Beam",
+      "description": "Composite beam with engineered shear connection.",
+      "group": "future-structural",
+      "category": "Beam Design",
+      "categoryId": "beam",
+      "pdfPage": 6,
+      "sourceSection": "Beam Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "beam"
+    },
+    {
+      "id": "cat-future-structural-beam-cellular-steel-beam",
+      "name": "Cellular Steel Beam",
+      "description": "Perforated web beam for service integration and efficient depth use.",
+      "group": "future-structural",
+      "category": "Beam Design",
+      "categoryId": "beam",
+      "pdfPage": 6,
+      "sourceSection": "Beam Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "beam"
+    },
+    {
+      "id": "cat-future-structural-beam-castellated-steel-beam",
+      "name": "Castellated Steel Beam",
+      "description": "Expanded-web beam designed for strength and stability.",
+      "group": "future-structural",
+      "category": "Beam Design",
+      "categoryId": "beam",
+      "pdfPage": 6,
+      "sourceSection": "Beam Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "beam"
+    },
+    {
+      "id": "cat-future-structural-beam-prestressed-precast-girder",
+      "name": "Prestressed Precast Girder",
+      "description": "Factory-produced prestressed girder for buildings or infrastructure.",
+      "group": "future-structural",
+      "category": "Beam Design",
+      "categoryId": "beam",
+      "pdfPage": 6,
+      "sourceSection": "Beam Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "beam"
+    },
+    {
+      "id": "cat-future-structural-beam-deep-transfer-beam",
+      "name": "Deep Transfer Beam",
+      "description": "High-capacity member supporting discontinuous vertical loads.",
+      "group": "future-structural",
+      "category": "Beam Design",
+      "categoryId": "beam",
+      "pdfPage": 6,
+      "sourceSection": "Beam Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "beam"
+    },
+    {
+      "id": "cat-future-structural-beam-vierendeel-truss-beam",
+      "name": "Vierendeel Truss Beam",
+      "description": "Rigid-jointed open-web beam for large architectural openings.",
+      "group": "future-structural",
+      "category": "Beam Design",
+      "categoryId": "beam",
+      "pdfPage": 6,
+      "sourceSection": "Beam Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "beam"
+    },
+    {
+      "id": "cat-future-structural-beam-curved-architectural-beam",
+      "name": "Curved Architectural Beam",
+      "description": "Curved beam designed for combined bending, torsion and stability.",
+      "group": "future-structural",
+      "category": "Beam Design",
+      "categoryId": "beam",
+      "pdfPage": 6,
+      "sourceSection": "Beam Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "beam"
+    },
+    {
+      "id": "cat-future-structural-beam-tapered-hybrid-beam",
+      "name": "Tapered Hybrid Beam",
+      "description": "Variable-depth beam optimized for changing force demands.",
+      "group": "future-structural",
+      "category": "Beam Design",
+      "categoryId": "beam",
+      "pdfPage": 6,
+      "sourceSection": "Beam Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "beam"
+    },
+    {
+      "id": "cat-future-structural-beam-fiber-reinforced-concrete-beam",
+      "name": "Fiber-Reinforced Concrete Beam",
+      "description": "Beam using qualified fiber-reinforced concrete properties.",
+      "group": "future-structural",
+      "category": "Beam Design",
+      "categoryId": "beam",
+      "pdfPage": 6,
+      "sourceSection": "Beam Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "beam"
+    },
+    {
+      "id": "cat-future-structural-beam-timberconcrete-composite-beam",
+      "name": "Timber–Concrete Composite Beam",
+      "description": "Composite floor beam combining timber and concrete.",
+      "group": "future-structural",
+      "category": "Beam Design",
+      "categoryId": "beam",
+      "pdfPage": 6,
+      "sourceSection": "Beam Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "beam"
+    },
+    {
+      "id": "cat-future-structural-beam-modular-bolted-steel-beam",
+      "name": "Modular Bolted Steel Beam",
+      "description": "Prefabricated beam with demountable engineered connections.",
+      "group": "future-structural",
+      "category": "Beam Design",
+      "categoryId": "beam",
+      "pdfPage": 6,
+      "sourceSection": "Beam Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "beam"
+    },
+    {
+      "id": "cat-future-structural-beam-seismic-link-beam",
+      "name": "Seismic Link Beam",
+      "description": "Ductile link element designed for energy dissipation.",
+      "group": "future-structural",
+      "category": "Beam Design",
+      "categoryId": "beam",
+      "pdfPage": 6,
+      "sourceSection": "Beam Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "beam"
+    },
+    {
+      "id": "cat-future-structural-beam-topology-optimized-beam",
+      "name": "Topology-Optimized Beam",
+      "description": "Computationally optimized geometry subject to fabrication limits.",
+      "group": "future-structural",
+      "category": "Beam Design",
+      "categoryId": "beam",
+      "pdfPage": 6,
+      "sourceSection": "Beam Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "beam"
+    },
+    {
+      "id": "cat-future-structural-beam-smart-monitoring-beam",
+      "name": "Smart Monitoring Beam",
+      "description": "Beam with sensors for deflection, strain or vibration monitoring.",
+      "group": "future-structural",
+      "category": "Beam Design",
+      "categoryId": "beam",
+      "pdfPage": 6,
+      "sourceSection": "Beam Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "beam"
+    },
+    {
+      "id": "cat-future-structural-slab-post-tensioned-flat-slab",
+      "name": "Post-Tensioned Flat Slab",
+      "description": "Flat slab using post-tensioning to manage span and deflection.",
+      "group": "future-structural",
+      "category": "Slab Design",
+      "categoryId": "slab",
+      "pdfPage": 6,
+      "sourceSection": "Slab Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "slab"
+    },
+    {
+      "id": "cat-future-structural-slab-bubbledeck-voided-slab",
+      "name": "BubbleDeck Voided Slab",
+      "description": "Voided biaxial slab concept reducing self-weight.",
+      "group": "future-structural",
+      "category": "Slab Design",
+      "categoryId": "slab",
+      "pdfPage": 6,
+      "sourceSection": "Slab Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "slab"
+    },
+    {
+      "id": "cat-future-structural-slab-hollow-core-precast-slab",
+      "name": "Hollow-Core Precast Slab",
+      "description": "Precast slab with longitudinal voids.",
+      "group": "future-structural",
+      "category": "Slab Design",
+      "categoryId": "slab",
+      "pdfPage": 6,
+      "sourceSection": "Slab Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "slab"
+    },
+    {
+      "id": "cat-future-structural-slab-composite-metal-deck-slab",
+      "name": "Composite Metal-Deck Slab",
+      "description": "Concrete slab acting compositely with profiled steel decking.",
+      "group": "future-structural",
+      "category": "Slab Design",
+      "categoryId": "slab",
+      "pdfPage": 6,
+      "sourceSection": "Slab Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "slab"
+    },
+    {
+      "id": "cat-future-structural-slab-ribbed-waffle-slab",
+      "name": "Ribbed/Waffle Slab",
+      "description": "Two-way ribbed slab for efficient longer-span floors.",
+      "group": "future-structural",
+      "category": "Slab Design",
+      "categoryId": "slab",
+      "pdfPage": 6,
+      "sourceSection": "Slab Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "slab"
+    },
+    {
+      "id": "cat-future-structural-slab-long-span-flat-plate",
+      "name": "Long-Span Flat Plate",
+      "description": "Flat plate requiring careful punching and deflection checks.",
+      "group": "future-structural",
+      "category": "Slab Design",
+      "categoryId": "slab",
+      "pdfPage": 6,
+      "sourceSection": "Slab Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "slab"
+    },
+    {
+      "id": "cat-future-structural-slab-high-performance-thin-slab",
+      "name": "High-Performance Thin Slab",
+      "description": "Thin slab concept using verified materials and serviceability design.",
+      "group": "future-structural",
+      "category": "Slab Design",
+      "categoryId": "slab",
+      "pdfPage": 6,
+      "sourceSection": "Slab Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "slab"
+    },
+    {
+      "id": "cat-future-structural-slab-precast-modular-floor-slab",
+      "name": "Precast Modular Floor Slab",
+      "description": "Factory-made units with engineered joints and diaphragm connections.",
+      "group": "future-structural",
+      "category": "Slab Design",
+      "categoryId": "slab",
+      "pdfPage": 7,
+      "sourceSection": "Slab Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "slab"
+    },
+    {
+      "id": "cat-future-structural-slab-timberconcrete-composite-slab",
+      "name": "Timber–Concrete Composite Slab",
+      "description": "Hybrid floor combining timber panels and concrete topping.",
+      "group": "future-structural",
+      "category": "Slab Design",
+      "categoryId": "slab",
+      "pdfPage": 7,
+      "sourceSection": "Slab Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "slab"
+    },
+    {
+      "id": "cat-future-structural-slab-steelconcrete-cellular-floor-system",
+      "name": "Steel–Concrete Cellular Floor System",
+      "description": "Floor integrating cellular beams and composite slab.",
+      "group": "future-structural",
+      "category": "Slab Design",
+      "categoryId": "slab",
+      "pdfPage": 7,
+      "sourceSection": "Slab Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "slab"
+    },
+    {
+      "id": "cat-future-structural-slab-seismic-diaphragm-optimized-slab",
+      "name": "Seismic Diaphragm-Optimized Slab",
+      "description": "Slab designed for in-plane force transfer and collector actions.",
+      "group": "future-structural",
+      "category": "Slab Design",
+      "categoryId": "slab",
+      "pdfPage": 7,
+      "sourceSection": "Slab Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "slab"
+    },
+    {
+      "id": "cat-future-structural-slab-floating-transfer-slab",
+      "name": "Floating/Transfer Slab",
+      "description": "Transfer slab supporting offset columns or walls.",
+      "group": "future-structural",
+      "category": "Slab Design",
+      "categoryId": "slab",
+      "pdfPage": 7,
+      "sourceSection": "Slab Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "slab"
+    },
+    {
+      "id": "cat-future-structural-slab-radiant-thermal-integrated-slab",
+      "name": "Radiant-Thermal Integrated Slab",
+      "description": "Slab incorporating hydronic heating or cooling services.",
+      "group": "future-structural",
+      "category": "Slab Design",
+      "categoryId": "slab",
+      "pdfPage": 7,
+      "sourceSection": "Slab Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "slab"
+    },
+    {
+      "id": "cat-future-structural-slab-smart-sensor-embedded-slab",
+      "name": "Smart Sensor-Embedded Slab",
+      "description": "Slab with sensors for strain, vibration or temperature.",
+      "group": "future-structural",
+      "category": "Slab Design",
+      "categoryId": "slab",
+      "pdfPage": 7,
+      "sourceSection": "Slab Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "slab"
+    },
+    {
+      "id": "cat-future-structural-slab-topology-optimized-ribbed-slab",
+      "name": "Topology-Optimized Ribbed Slab",
+      "description": "Optimized rib layout under strength, vibration and construction constraints.",
+      "group": "future-structural",
+      "category": "Slab Design",
+      "categoryId": "slab",
+      "pdfPage": 7,
+      "sourceSection": "Slab Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "slab"
+    },
+    {
+      "id": "cat-future-structural-roof-long-span-space-frame-roof",
+      "name": "Long-Span Space Frame Roof",
+      "description": "Three-dimensional triangulated roof structure.",
+      "group": "future-structural",
+      "category": "Roof Structure Design",
+      "categoryId": "roof",
+      "pdfPage": 7,
+      "sourceSection": "Roof Structure Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "roof"
+    },
+    {
+      "id": "cat-future-structural-roof-cable-supported-roof",
+      "name": "Cable-Supported Roof",
+      "description": "Roof carried by tension cables and engineered anchorages.",
+      "group": "future-structural",
+      "category": "Roof Structure Design",
+      "categoryId": "roof",
+      "pdfPage": 7,
+      "sourceSection": "Roof Structure Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "roof"
+    },
+    {
+      "id": "cat-future-structural-roof-retractable-kinetic-roof",
+      "name": "Retractable Kinetic Roof",
+      "description": "Mechanically movable roof with operational safety controls.",
+      "group": "future-structural",
+      "category": "Roof Structure Design",
+      "categoryId": "roof",
+      "pdfPage": 7,
+      "sourceSection": "Roof Structure Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "roof"
+    },
+    {
+      "id": "cat-future-structural-roof-deployable-scissor-link-roof",
+      "name": "Deployable Scissor-Link Roof",
+      "description": "Folding roof using articulated scissor mechanisms.",
+      "group": "future-structural",
+      "category": "Roof Structure Design",
+      "categoryId": "roof",
+      "pdfPage": 7,
+      "sourceSection": "Roof Structure Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "roof"
+    },
+    {
+      "id": "cat-future-structural-roof-grid-shell-roof",
+      "name": "Grid-Shell Roof",
+      "description": "Curved lattice roof for efficient enclosure of large spaces.",
+      "group": "future-structural",
+      "category": "Roof Structure Design",
+      "categoryId": "roof",
+      "pdfPage": 7,
+      "sourceSection": "Roof Structure Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "roof"
+    },
+    {
+      "id": "cat-future-structural-roof-etfe-cushion-roof",
+      "name": "ETFE Cushion Roof",
+      "description": "Lightweight pneumatic cushion envelope on an engineered frame.",
+      "group": "future-structural",
+      "category": "Roof Structure Design",
+      "categoryId": "roof",
+      "pdfPage": 7,
+      "sourceSection": "Roof Structure Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "roof"
+    },
+    {
+      "id": "cat-future-structural-roof-solar-integrated-structural-roof",
+      "name": "Solar-Integrated Structural Roof",
+      "description": "Roof coordinated with photovoltaic panels and maintenance loads.",
+      "group": "future-structural",
+      "category": "Roof Structure Design",
+      "categoryId": "roof",
+      "pdfPage": 7,
+      "sourceSection": "Roof Structure Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "roof"
+    },
+    {
+      "id": "cat-future-structural-roof-green-roof-structural-system",
+      "name": "Green Roof Structural System",
+      "description": "Roof designed for saturated soil, vegetation and drainage loads.",
+      "group": "future-structural",
+      "category": "Roof Structure Design",
+      "categoryId": "roof",
+      "pdfPage": 7,
+      "sourceSection": "Roof Structure Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "roof"
+    },
+    {
+      "id": "cat-future-structural-roof-timber-gridshell-roof",
+      "name": "Timber Gridshell Roof",
+      "description": "Curved engineered-timber lattice roof.",
+      "group": "future-structural",
+      "category": "Roof Structure Design",
+      "categoryId": "roof",
+      "pdfPage": 7,
+      "sourceSection": "Roof Structure Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "roof"
+    },
+    {
+      "id": "cat-future-structural-roof-hybrid-steeltimber-roof-truss",
+      "name": "Hybrid Steel–Timber Roof Truss",
+      "description": "Long-span hybrid truss combining steel and engineered timber.",
+      "group": "future-structural",
+      "category": "Roof Structure Design",
+      "categoryId": "roof",
+      "pdfPage": 7,
+      "sourceSection": "Roof Structure Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "roof"
+    },
+    {
+      "id": "cat-future-structural-roof-air-supported-roof",
+      "name": "Air-Supported Roof",
+      "description": "Membrane roof stabilized by controlled internal air pressure.",
+      "group": "future-structural",
+      "category": "Roof Structure Design",
+      "categoryId": "roof",
+      "pdfPage": 7,
+      "sourceSection": "Roof Structure Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "roof"
+    },
+    {
+      "id": "cat-future-structural-roof-folded-plate-roof",
+      "name": "Folded-Plate Roof",
+      "description": "Plate-based roof using folded geometry for stiffness.",
+      "group": "future-structural",
+      "category": "Roof Structure Design",
+      "categoryId": "roof",
+      "pdfPage": 7,
+      "sourceSection": "Roof Structure Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "roof"
+    },
+    {
+      "id": "cat-future-structural-roof-diagrid-dome-roof",
+      "name": "Diagrid Dome Roof",
+      "description": "Dome formed by an interconnected diagonal structural grid.",
+      "group": "future-structural",
+      "category": "Roof Structure Design",
+      "categoryId": "roof",
+      "pdfPage": 7,
+      "sourceSection": "Roof Structure Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "roof"
+    },
+    {
+      "id": "cat-future-structural-roof-modular-prefabricated-roof-system",
+      "name": "Modular Prefabricated Roof System",
+      "description": "Repeatable factory-made roof modules with engineered connections.",
+      "group": "future-structural",
+      "category": "Roof Structure Design",
+      "categoryId": "roof",
+      "pdfPage": 7,
+      "sourceSection": "Roof Structure Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "roof"
+    },
+    {
+      "id": "cat-future-structural-roof-smart-climate-responsive-roof",
+      "name": "Smart Climate-Responsive Roof",
+      "description": "Roof with automated shading or ventilation and fail-safe controls.",
+      "group": "future-structural",
+      "category": "Roof Structure Design",
+      "categoryId": "roof",
+      "pdfPage": 7,
+      "sourceSection": "Roof Structure Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "roof"
+    },
+    {
+      "id": "cat-future-structural-structural-staircase-cantilever-floating-staircase",
+      "name": "Cantilever Floating Staircase",
+      "description": "Treads supported by a concealed engineered wall or spine.",
+      "group": "future-structural",
+      "category": "Staircase Design",
+      "categoryId": "structural-staircase",
+      "pdfPage": 8,
+      "sourceSection": "Staircase Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "structural-staircase"
+    },
+    {
+      "id": "cat-future-structural-structural-staircase-double-helix-staircase",
+      "name": "Double-Helix Staircase",
+      "description": "Two interwoven stair flights within a shared vertical space.",
+      "group": "future-structural",
+      "category": "Staircase Design",
+      "categoryId": "structural-staircase",
+      "pdfPage": 8,
+      "sourceSection": "Staircase Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "structural-staircase"
+    },
+    {
+      "id": "cat-future-structural-structural-staircase-parametric-curved-staircase",
+      "name": "Parametric Curved Staircase",
+      "description": "Digitally modeled curved stair with verified geometry and supports.",
+      "group": "future-structural",
+      "category": "Staircase Design",
+      "categoryId": "structural-staircase",
+      "pdfPage": 8,
+      "sourceSection": "Staircase Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "structural-staircase"
+    },
+    {
+      "id": "cat-future-structural-structural-staircase-folded-plate-steel-staircase",
+      "name": "Folded-Plate Steel Staircase",
+      "description": "Folded steel plate acting as the primary stair structure.",
+      "group": "future-structural",
+      "category": "Staircase Design",
+      "categoryId": "structural-staircase",
+      "pdfPage": 8,
+      "sourceSection": "Staircase Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "structural-staircase"
+    },
+    {
+      "id": "cat-future-structural-structural-staircase-glass-tread-structural-staircase",
+      "name": "Glass-Tread Structural Staircase",
+      "description": "Laminated structural glass treads with engineered support.",
+      "group": "future-structural",
+      "category": "Staircase Design",
+      "categoryId": "structural-staircase",
+      "pdfPage": 8,
+      "sourceSection": "Staircase Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "structural-staircase"
+    },
+    {
+      "id": "cat-future-structural-structural-staircase-cable-suspended-staircase",
+      "name": "Cable-Suspended Staircase",
+      "description": "Stair supported by tension elements and engineered anchorages.",
+      "group": "future-structural",
+      "category": "Staircase Design",
+      "categoryId": "structural-staircase",
+      "pdfPage": 8,
+      "sourceSection": "Staircase Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "structural-staircase"
+    },
+    {
+      "id": "cat-future-structural-structural-staircase-space-frame-staircase",
+      "name": "Space-Frame Staircase",
+      "description": "Three-dimensional triangulated stair support system.",
+      "group": "future-structural",
+      "category": "Staircase Design",
+      "categoryId": "structural-staircase",
+      "pdfPage": 8,
+      "sourceSection": "Staircase Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "structural-staircase"
+    },
+    {
+      "id": "cat-future-structural-structural-staircase-modular-precast-staircase",
+      "name": "Modular Precast Staircase",
+      "description": "Factory-produced stair flights and landings.",
+      "group": "future-structural",
+      "category": "Staircase Design",
+      "categoryId": "structural-staircase",
+      "pdfPage": 8,
+      "sourceSection": "Staircase Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "structural-staircase"
+    },
+    {
+      "id": "cat-future-structural-structural-staircase-robotic-fabricated-staircase",
+      "name": "Robotic-Fabricated Staircase",
+      "description": "Digitally fabricated components with verified joints and tolerances.",
+      "group": "future-structural",
+      "category": "Staircase Design",
+      "categoryId": "structural-staircase",
+      "pdfPage": 8,
+      "sourceSection": "Staircase Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "structural-staircase"
+    },
+    {
+      "id": "cat-future-structural-structural-staircase-adaptive-kinetic-staircase",
+      "name": "Adaptive Kinetic Staircase",
+      "description": "Movable stair concept for specialized spaces with safeguards.",
+      "group": "future-structural",
+      "category": "Staircase Design",
+      "categoryId": "structural-staircase",
+      "pdfPage": 8,
+      "sourceSection": "Staircase Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "structural-staircase"
+    },
+    {
+      "id": "cat-future-structural-structural-staircase-cantilevered-spiral-staircase",
+      "name": "Cantilevered Spiral Staircase",
+      "description": "Spiral stair with cantilevered treads and central support.",
+      "group": "future-structural",
+      "category": "Staircase Design",
+      "categoryId": "structural-staircase",
+      "pdfPage": 8,
+      "sourceSection": "Staircase Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "structural-staircase"
+    },
+    {
+      "id": "cat-future-structural-structural-staircase-exoskeleton-staircase",
+      "name": "Exoskeleton Staircase",
+      "description": "External visible frame supporting the stair flight.",
+      "group": "future-structural",
+      "category": "Staircase Design",
+      "categoryId": "structural-staircase",
+      "pdfPage": 8,
+      "sourceSection": "Staircase Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "structural-staircase"
+    },
+    {
+      "id": "cat-future-structural-structural-staircase-timbersteel-hybrid-staircase",
+      "name": "Timber–Steel Hybrid Staircase",
+      "description": "Hybrid stair with engineered timber treads and steel supports.",
+      "group": "future-structural",
+      "category": "Staircase Design",
+      "categoryId": "structural-staircase",
+      "pdfPage": 8,
+      "sourceSection": "Staircase Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "structural-staircase"
+    },
+    {
+      "id": "cat-future-structural-structural-staircase-seismic-isolated-stair-connection",
+      "name": "Seismic-Isolated Stair Connection",
+      "description": "Connection detailed to accommodate inter-storey movement.",
+      "group": "future-structural",
+      "category": "Staircase Design",
+      "categoryId": "structural-staircase",
+      "pdfPage": 8,
+      "sourceSection": "Staircase Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "structural-staircase"
+    },
+    {
+      "id": "cat-future-structural-structural-staircase-parametric-egress-optimized-staircase",
+      "name": "Parametric Egress-Optimized Staircase",
+      "description": "Geometry coordinated with occupancy, accessibility and egress rules.",
+      "group": "future-structural",
+      "category": "Staircase Design",
+      "categoryId": "structural-staircase",
+      "pdfPage": 8,
+      "sourceSection": "Staircase Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "structural-staircase"
+    },
+    {
+      "id": "cat-future-structural-retaining-wall-mechanically-stabilized-earth-wall",
+      "name": "Mechanically Stabilized Earth Wall",
+      "description": "Reinforced soil wall using geosynthetic or metallic reinforcement.",
+      "group": "future-structural",
+      "category": "Retaining Wall Design",
+      "categoryId": "retaining-wall",
+      "pdfPage": 8,
+      "sourceSection": "Retaining Wall Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "retaining-wall"
+    },
+    {
+      "id": "cat-future-structural-retaining-wall-soil-nailed-retaining-wall",
+      "name": "Soil-Nailed Retaining Wall",
+      "description": "In-situ reinforced ground system for suitable excavation conditions.",
+      "group": "future-structural",
+      "category": "Retaining Wall Design",
+      "categoryId": "retaining-wall",
+      "pdfPage": 8,
+      "sourceSection": "Retaining Wall Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "retaining-wall"
+    },
+    {
+      "id": "cat-future-structural-retaining-wall-anchored-diaphragm-wall",
+      "name": "Anchored Diaphragm Wall",
+      "description": "Deep retaining wall supported by anchors or struts.",
+      "group": "future-structural",
+      "category": "Retaining Wall Design",
+      "categoryId": "retaining-wall",
+      "pdfPage": 8,
+      "sourceSection": "Retaining Wall Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "retaining-wall"
+    },
+    {
+      "id": "cat-future-structural-retaining-wall-secant-pile-retaining-wall",
+      "name": "Secant Pile Retaining Wall",
+      "description": "Overlapping bored-pile wall for excavation support.",
+      "group": "future-structural",
+      "category": "Retaining Wall Design",
+      "categoryId": "retaining-wall",
+      "pdfPage": 8,
+      "sourceSection": "Retaining Wall Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "retaining-wall"
+    },
+    {
+      "id": "cat-future-structural-retaining-wall-contiguous-pile-wall",
+      "name": "Contiguous Pile Wall",
+      "description": "Adjacent bored piles used as a retaining system where suitable.",
+      "group": "future-structural",
+      "category": "Retaining Wall Design",
+      "categoryId": "retaining-wall",
+      "pdfPage": 8,
+      "sourceSection": "Retaining Wall Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "retaining-wall"
+    },
+    {
+      "id": "cat-future-structural-retaining-wall-top-down-construction-retaining-wall",
+      "name": "Top-Down Construction Retaining Wall",
+      "description": "Retaining system coordinated with staged basement construction.",
+      "group": "future-structural",
+      "category": "Retaining Wall Design",
+      "categoryId": "retaining-wall",
+      "pdfPage": 8,
+      "sourceSection": "Retaining Wall Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "retaining-wall"
+    },
+    {
+      "id": "cat-future-structural-retaining-wall-geocell-reinforced-retaining-wall",
+      "name": "Geocell-Reinforced Retaining Wall",
+      "description": "Geocell-based reinforced soil retaining system.",
+      "group": "future-structural",
+      "category": "Retaining Wall Design",
+      "categoryId": "retaining-wall",
+      "pdfPage": 8,
+      "sourceSection": "Retaining Wall Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "retaining-wall"
+    },
+    {
+      "id": "cat-future-structural-retaining-wall-gabion-terraced-retaining-wall",
+      "name": "Gabion Terraced Retaining Wall",
+      "description": "Terraced gabion system for suitable sites and hydraulic conditions.",
+      "group": "future-structural",
+      "category": "Retaining Wall Design",
+      "categoryId": "retaining-wall",
+      "pdfPage": 8,
+      "sourceSection": "Retaining Wall Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "retaining-wall"
+    },
+    {
+      "id": "cat-future-structural-retaining-wall-precast-modular-retaining-wall",
+      "name": "Precast Modular Retaining Wall",
+      "description": "Factory-made retaining units with engineered connections.",
+      "group": "future-structural",
+      "category": "Retaining Wall Design",
+      "categoryId": "retaining-wall",
+      "pdfPage": 8,
+      "sourceSection": "Retaining Wall Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "retaining-wall"
+    },
+    {
+      "id": "cat-future-structural-retaining-wall-counterfort-retaining-wall",
+      "name": "Counterfort Retaining Wall",
+      "description": "Reinforced concrete wall with counterforts.",
+      "group": "future-structural",
+      "category": "Retaining Wall Design",
+      "categoryId": "retaining-wall",
+      "pdfPage": 9,
+      "sourceSection": "Retaining Wall Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "retaining-wall"
+    },
+    {
+      "id": "cat-future-structural-retaining-wall-buttressed-retaining-wall",
+      "name": "Buttressed Retaining Wall",
+      "description": "Wall supported by engineered buttresses.",
+      "group": "future-structural",
+      "category": "Retaining Wall Design",
+      "categoryId": "retaining-wall",
+      "pdfPage": 9,
+      "sourceSection": "Retaining Wall Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "retaining-wall"
+    },
+    {
+      "id": "cat-future-structural-retaining-wall-hybrid-pile-and-anchor-wall",
+      "name": "Hybrid Pile-and-Anchor Wall",
+      "description": "Combined pile wall and anchor support system.",
+      "group": "future-structural",
+      "category": "Retaining Wall Design",
+      "categoryId": "retaining-wall",
+      "pdfPage": 9,
+      "sourceSection": "Retaining Wall Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "retaining-wall"
+    },
+    {
+      "id": "cat-future-structural-retaining-wall-seismic-resistant-retaining-wall",
+      "name": "Seismic-Resistant Retaining Wall",
+      "description": "System assessed for seismic earth pressures and displacement.",
+      "group": "future-structural",
+      "category": "Retaining Wall Design",
+      "categoryId": "retaining-wall",
+      "pdfPage": 9,
+      "sourceSection": "Retaining Wall Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "retaining-wall"
+    },
+    {
+      "id": "cat-future-structural-retaining-wall-smart-instrumented-retaining-wall",
+      "name": "Smart Instrumented Retaining Wall",
+      "description": "Wall with inclinometers, strain or pore-pressure monitoring.",
+      "group": "future-structural",
+      "category": "Retaining Wall Design",
+      "categoryId": "retaining-wall",
+      "pdfPage": 9,
+      "sourceSection": "Retaining Wall Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "retaining-wall"
+    },
+    {
+      "id": "cat-future-structural-retaining-wall-nature-integrated-reinforced-soil-wall",
+      "name": "Nature-Integrated Reinforced Soil Wall",
+      "description": "Reinforced soil system coordinated with vegetation and erosion control.",
+      "group": "future-structural",
+      "category": "Retaining Wall Design",
+      "categoryId": "retaining-wall",
+      "pdfPage": 9,
+      "sourceSection": "Retaining Wall Design",
+      "source": "combined_building_design_catalog.pdf",
+      "sourceStatus": "SOURCE_EXTRACTED_NAME_AND_DESCRIPTION",
+      "generatorFamily": "retaining-wall"
+    }
+  ]
+};
+ const CATALOG=RAW_CATALOG.records.map((r,i)=>Object.freeze({...r,index:i+1}));
+ const GROUP_LABEL={building:'Building concepts & project names',architecture:'Architectural design categories',staircase:'Staircase design types',window:'Window design types','future-structural':'Future-oriented structural concepts'};
+ const GROUP_COUNTS={building:32,architecture:33,staircase:20,window:20,'future-structural':120};
+ const SUBGROUPS=['Structural Design','Foundation Design','Column Design','Beam Design','Slab Design','Roof Structure Design','Staircase Design','Retaining Wall Design'];
+ const VIEW_DEFS=[['iso','3D CONCEPT VIEW','Static isometric / 2.5D vector illustration'],['plan','PLAN / TOP VIEW','Schematic top projection; not a setting-out drawing'],['elevation','FRONT / SIDE ELEVATION','Schematic elevation; dimensions are not established'],['section','SECTION / DETAIL VIEW','Conceptual cutaway; connections require engineering design']];
+ let selected=null,selectedViews=null,pageLimit=24,filtered=[];
+ function groupName(g){return GROUP_LABEL[g]||g}
+ function values(){return {storeys:$('tvxMansionLevels')?.value||$('engFloors')?.value||'',plotLength:$('tvxMansionPlotL')?.value||'',plotWidth:$('tvxMansionPlotW')?.value||'',floorHeight:$('tvxMansionFloorHeight')?.value||'',buildingUse:$('tvxMansionBuildingUse')?.value||$('engUse')?.value||'',jurisdiction:$('tvxMansionJurisdiction')?.value||'',codeProfile:$('tvxMansionCodeProfile')?.value||'',existingPreset:$('tvxDesignPreset')?.value||'',stairType:$('tvxMansionStairType')?.value||'',windowType:$('tvxWindowType')?.value||'',facade:$('tvxFacadeStyle')?.value||''}}
+ function has(v){return v!==''&&v!==null&&v!==undefined}
+ function h(tag,attrs,children=''){return `<${tag}${Object.entries(attrs||{}).map(([k,v])=>` ${k}="${esc(v)}"`).join(' ')}>${children}</${tag}>`}
+ function svgText(x,y,t,size=13,fill='#d8e9ef',weight=500){return `<text x="${x}" y="${y}" font-family="Arial,Helvetica,sans-serif" font-size="${size}" font-weight="${weight}" fill="${fill}">${esc(t)}</text>`}
+ function ln(x1,y1,x2,y2,color='#77cbd5',w=2,dash=''){return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${color}" stroke-width="${w}" ${dash?`stroke-dasharray="${dash}"`:''}/>`}
+ function rect(x,y,w,h,fill='none',stroke='#77cbd5',sw=2,rx=0){return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${rx}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/>`}
+ function poly(points,fill='none',stroke='#77cbd5',sw=2){return `<polygon points="${points.map(p=>p.join(',')).join(' ')}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" stroke-linejoin="round"/>`}
+ function circ(cx,cy,r,fill='none',stroke='#77cbd5',sw=2){return `<circle cx="${cx}" cy="${cy}" r="${r}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/>`}
+ function path(d,stroke='#77cbd5',sw=2,fill='none',dash=''){return `<path d="${d}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" ${dash?`stroke-dasharray="${dash}"`:''}/>`}
+ function svgShell(rec,view,body){const title=rec.name+' · '+view.toUpperCase();return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 430" role="img" aria-label="${esc(title)}"><rect width="720" height="430" fill="#061724"/><g opacity=".18" stroke="#31566b" stroke-width="1">${Array.from({length:13},(_,i)=>ln(30+i*55,55,30+i*55,385,'#31566b',1)).join('')}${Array.from({length:7},(_,i)=>ln(25,70+i*52,695,70+i*52,'#31566b',1)).join('')}</g>${svgText(28,30,rec.name,17,'#e5f3f7',700)}${svgText(28,50,view==='iso'?'ILLUSTRATIVE ISOMETRIC / 2.5D':view==='plan'?'TOP / PLAN PROJECTION':view==='elevation'?'ORTHOGRAPHIC ELEVATION':'CONCEPTUAL SECTION / DETAIL',9,'#80bdc9',700)}${body}${ln(26,394,694,394,'#31586b',1)}${svgText(28,414,'SCHEMATIC · NOT TO SCALE · NOT FOR CONSTRUCTION',10,'#e6bc84',700)}${svgText(690,414,'PDF P.'+rec.pdfPage,9,'#8aaab6',500)}</svg>`}
+ function viewBuilding(rec,view){let b='';const ctx=values(),floors=Math.max(2,Math.min(10,Number(ctx.storeys||5)||5));
+  if(view==='iso'){
+   b+=poly([[175,142],[424,142],[525,91],[276,91]],'#244c60','#76d2df',2.5)+poly([[175,142],[424,142],[424,342],[175,342]],'#173b4e','#76d2df',2.5)+poly([[424,142],[525,91],[525,291],[424,342]],'#102e40','#76d2df',2.5);
+   for(let i=1;i<floors;i++){const y=142+i*(200/floors);b+=ln(175,y,424,y,'#4e8294',1.3)+ln(424,y,525,y-51,'#4e8294',1.3)}
+   for(let i=0;i<floors;i++)for(let j=0;j<3;j++){const x=198+j*72,y=154+i*(184/floors);b+=rect(x,y,38,Math.max(9,22/floors),'#75bac9','#9ee6eb',1,2)}
+   b+=poly([[195,135],[438,135],[535,86],[290,86]],'rgba(95,174,188,.18)','#b2e8eb',1.4);
+   b+=svgText(180,366,'MASSING ENVELOPE · '+(has(ctx.storeys)?floors+' DISPLAY FLOORS (CAP FOR LEGIBILITY)':'ILLUSTRATIVE FLOOR STACK'),10,'#a8c8d2',600);
+  }else if(view==='plan'){
+   b+=rect(145,82,430,265,'#0b2434','#94d9e1',3);b+=ln(360,82,360,347,'#78cbd6',2)+ln(145,215,575,215,'#78cbd6',2)+ln(270,82,270,215,'#78cbd6',1.5)+ln(470,215,470,347,'#78cbd6',1.5);
+   b+=rect(285,226,65,105,'#21475a','#aadfe4',1.5)+rect(375,94,90,105,'#21475a','#aadfe4',1.5);
+   b+=svgText(180,155,'ROOM / ZONE A',10)+svgText(390,155,'ROOM / ZONE B',10)+svgText(175,285,'ROOM / ZONE C',10)+svgText(390,285,'ROOM / ZONE D',10)+svgText(290,282,'CORE',9,'#e8c38e',700);
+   b+=svgText(145,370,'SCHEMATIC FLOOR PLATE · NO ROOM SIZES OR SETOUT IMPLIED',10,'#a8c8d2');
+  }else if(view==='elevation'){
+   b+=rect(155,86,410,270,'#122f40','#9edee5',2.5);for(let i=1;i<floors;i++)b+=ln(155,86+i*270/floors,565,86+i*270/floors,'#70a9b8',1.6);
+   for(let i=0;i<floors;i++)for(let j=0;j<4;j++)b+=rect(180+j*94,98+i*270/floors,54,Math.max(9,21/floors),'#4c8495','#9de1e5',1.1,2);
+   b+=ln(135,356,590,356,'#c6e3e8',2)+svgText(155,382,'FRONT FACADE · OPENING RHYTHM IS CONCEPTUAL',10,'#a8c8d2');
+  }else{
+   b+=rect(160,93,400,270,'#102f40','#98dce3',2);for(let i=1;i<floors;i++){let y=93+i*270/floors;b+=ln(160,y,560,y,'#83c3cd',2)}
+   for(let x of [205,330,455,530])b+=rect(x,93,9,270,'#49758a','#a5dfe5',1);
+   b+=rect(185,345,350,13,'#b17c43','#e1b77c',1);b+=svgText(170,385,'SECTION THROUGH FLOOR PLATES / CORE · REINFORCEMENT AND MEMBER SIZES NOT DESIGNED',9,'#e8c38e');
+  }return svgShell(rec,view,b);
+ }
+ function viewStair(rec,view){let b='',name=rec.name.toLowerCase(),spiral=/spiral|helix|helical|curved/.test(name),u=/u-shaped|dog-legged|scissor|split/.test(name),l=/l-shaped|winder/.test(name),n=10;
+  if(view==='iso'){
+   if(spiral){b+=rect(348,104,16,245,'#4b8798','#a9e6ea',1.5);for(let i=0;i<12;i++){let a=-Math.PI/2+i*.42,rx=100,ry=68,cx=355,cy=295-i*13,x=cx+Math.cos(a)*rx,y=cy+Math.sin(a)*ry;b+=poly([[x,y],[x+48,y-9],[cx+Math.cos(a+.24)*rx,cy+Math.sin(a+.24)*ry-8],[cx+Math.cos(a+.24)*rx+48,cy+Math.sin(a+.24)*ry-17]],'#286074','#8ed8e2',1.2)}b+=svgText(465,135,'CENTRAL SUPPORT',10,'#e5c18e')}
+   else{for(let i=0;i<n;i++){let x=175+i*34,y=305-i*17;b+=poly([[x,y],[x+46,y-10],[x+58,y-2],[x+12,y+8]],'#2a6477','#9ce5ea',1.2)+poly([[x,y],[x+12,y+8],[x+12,y+20],[x,y+12]],'#194256','#6bb4c5',1)}b+=path('M168 300 L505 130','#e7bd83',3,'none','7 5');if(/cantilever|floating/.test(name))b+=ln(180,320,530,320,'#8fb6c2',2,'6 5');if(/cable|suspended/.test(name))b+=ln(210,110,210,285,'#d6b981',2)+ln(490,75,490,135,'#d6b981',2)}
+   b+=svgText(180,365,'TREAD / SUPPORT FORM · CONNECTIONS ARE NOT SIZED',10,'#a8c8d2');
+  }else if(view==='plan'){
+   if(spiral){b+=circ(360,215,120,'none','#8ad8e0',3)+circ(360,215,88,'none','#598da2',2)+circ(360,215,25,'#274d60','#d8b77c',2);for(let i=0;i<12;i++){const a=i*Math.PI/6;b+=ln(360+25*Math.cos(a),215+25*Math.sin(a),360+120*Math.cos(a),215+120*Math.sin(a),'#74c4d0',1.2)}}else if(u){b+=rect(175,100,155,230,'none','#76cbd5',2)+rect(390,100,155,230,'none','#76cbd5',2);for(let i=0;i<8;i++){b+=ln(185+i*18,112,185+i*18,205,'#7dbfca',1)+ln(400+i*18,225,400+i*18,318,'#7dbfca',1)}b+=rect(330,185,60,60,'#21465a','#9ddfe5',1.5)}else if(l){b+=rect(180,110,165,100,'none','#7fd2dc',2)+rect(345,210,165,100,'none','#7fd2dc',2);for(let i=0;i<7;i++){b+=ln(190+i*21,115,190+i*21,205,'#7dbfca',1)+ln(350+i*21,215,350+i*21,305,'#7dbfca',1)}}else{b+=rect(190,130,340,170,'none','#7fd2dc',2);for(let i=1;i<10;i++)b+=ln(190+i*34,130,190+i*34,300,'#7dbfca',1)}
+   b+=svgText(185,365,'PLAN OF FLIGHTS / LANDINGS · VERIFY EGRESS WIDTH AND CLEARANCES',10,'#e8c38e');
+  }else if(view==='elevation'){
+   let x=180,y=325;for(let i=0;i<10;i++){x+=30;y-=20;b+=ln(x-30,y,x,y,'#8cd6de',2)+ln(x,y,x,y+20,'#8cd6de',2)}b+=ln(170,330,500,110,'#e7bd83',3)+ln(170,345,520,345,'#90aeb9',2);b+=svgText(180,380,'RISE / GOING / HANDRAIL PROFILE · DIMENSIONS REQUIRED',10,'#a8c8d2');
+  }else{
+   b+=path('M170 325 L200 325 L200 305 L230 305 L230 285 L260 285 L260 265 L290 265 L290 245 L320 245 L320 225 L350 225 L350 205 L380 205 L380 185 L410 185 L410 165 L440 165 L440 145 L470 145 L470 125 L500 125','#89d4de',3);
+   b+=path('M170 350 L205 350 L505 150','#e5bb80',3);for(let i=0;i<8;i++)b+=ln(210+i*30,305-i*20,210+i*30,350-i*20,'#6ea4b6',1);b+=svgText(170,385,'SUPPORT / ANCHORAGE / VIBRATION / FIRE EGRESS REVIEW REQUIRED',9,'#e8c38e');
+  }return svgShell(rec,view,b);
+ }
+ function viewWindow(rec,view){let b='',n=rec.name.toLowerCase(),round=/round|circular/.test(n),arch=/arched/.test(n),bay=/bay|bow/.test(n),louver=/louver/.test(n),double=/double-glazed|acoustic/.test(n),skylight=/skylight|clerestory/.test(n),panels=/folding/.test(n)?4:/sliding/.test(n)?2:3;
+  if(view==='iso'){
+   b+=poly([[130,105],[475,105],[575,55],[230,55]],'#31596b','#79cbd5',2)+poly([[130,105],[475,105],[475,340],[130,340]],'#173c50','#79cbd5',2)+poly([[475,105],[575,55],[575,290],[475,340]],'#102b3c','#79cbd5',2);
+   if(bay)b+=poly([[225,155],[385,155],[430,185],[430,275],[225,275]],'#2a6c80','#b2edf0',3);else if(round)b+=circ(310,220,72,'#2a6c80','#c4eef0',4);else if(arch)b+=path('M235 290 L235 200 Q310 105 385 200 L385 290 Z','#c4eef0',4,'#2a6c80');else b+=rect(230,145,160,145,'#2a6c80','#c4eef0',4,2);
+   if(louver){for(let i=0;i<7;i++)b+=ln(240,160+i*18,380,150+i*18,'#d8bd88',3)}else if(!round&&!arch){for(let i=1;i<panels;i++)b+=ln(230+i*160/panels,145,230+i*160/panels,290,'#b6e6ec',2)}
+   if(double)b+=svgText(430,320,'MULTI-PANE / CAVITY',9,'#e5c18e');b+=svgText(150,370,'WALL / FRAME / GLAZING ASSEMBLY · SPECIFICATION REQUIRED',9,'#a8c8d2');
+  }else if(view==='plan'){
+   b+=rect(105,185,510,55,'#385c6a','#91cbd3',2);b+=rect(265,165,190,95,'#19455b','#b5edf0',2);b+=ln(265,165,265,260,'#b5edf0',3);b+=ln(455,165,455,260,'#b5edf0',3);
+   if(double){b+=ln(280,180,440,180,'#d1bb8d',2)+ln(280,245,440,245,'#d1bb8d',2)}b+=svgText(110,285,'WALL THICKNESS / FRAME REVEAL',10)+svgText(270,150,'GLAZING / SASH',10,'#e5c18e');
+  }else if(view==='elevation'){
+   if(round)b+=circ(360,220,105,'#22536a','#b4e8ec',5);else if(arch)b+=path('M230 330 L230 220 Q360 65 490 220 L490 330 Z','#b8edf0',4,'#22536a');else if(bay)b+=poly([[220,140],[420,140],[500,205],[500,330],[220,330]],'#22536a','#b8edf0',4);else b+=rect(220,130,280,205,'#22536a','#b8edf0',4);
+   for(let i=1;i<panels;i++)b+=ln(220+i*280/panels,140,220+i*280/panels,325,'#9edce4',2);if(louver)for(let i=0;i<6;i++)b+=ln(230,165+i*24,490,165+i*24,'#d6bd8c',2);b+=svgText(220,370,'FRAME / SASH / GLASS DIVISION · SAFETY GLAZING AND WIND DESIGN NOT CHECKED',9,'#e8c38e');
+  }else{
+   b+=rect(110,150,500,130,'#284c5f','#89cbd4',2);b+=rect(250,110,220,210,'#193f53','#b4e8ec',3);b+=rect(278,125,7,180,'#d8b77f','#d8b77f',1);b+=rect(435,125,7,180,'#d8b77f','#d8b77f',1);b+=rect(302,135,44,160,'#4a8ca0','#b4e8ec',1);b+=rect(365,135,44,160,'#4a8ca0','#b4e8ec',1);b+=svgText(150,335,'WALL',10)+svgText(266,98,'FRAME / GASKET / GLAZING',10,'#e5c18e')+svgText(150,370,'THERMAL / ACOUSTIC / WATERPROOFING PERFORMANCE REQUIRES PRODUCT DATA',9,'#a8c8d2');
+  }return svgShell(rec,view,b);
+ }
+ function viewStructural(rec,view){const fam=rec.generatorFamily;let b='',n=rec.name.toLowerCase();
+  if(fam==='foundation'){
+   if(view==='iso'){b+=poly([[150,250],[420,250],[535,190],[265,190]],'#477b8d','#9bdce3',2)+poly([[150,250],[420,250],[420,305],[150,305]],'#315c70','#9bdce3',2)+poly([[420,250],[535,190],[535,245],[420,305]],'#24475b','#9bdce3',2);for(let x=190;x<410;x+=55)b+=rect(x,302,18,95,'#315e72','#e0bd84',1.5);b+=svgText(175,375,'RAFT / PILE / CAISSON CONCEPT · SOIL PROFILE REQUIRED',9,'#e8c38e')}
+   else if(view==='plan'){b+=rect(175,100,365,245,'#183d52','#8ed9e2',3);for(let x=220;x<=500;x+=70)for(let y=145;y<=305;y+=65)b+=circ(x,y,9,'#d7b980','#d7b980',1);b+=svgText(180,375,'FOUNDATION GRID / PILE POSITIONS ARE SYMBOLIC',10,'#e8c38e')}
+   else if(view==='elevation'){b+=rect(160,180,400,70,'#376a7b','#a5e1e7',2);for(let x=205;x<530;x+=75)b+=rect(x,250,22,120,'#264e64','#8fd3df',2);b+=ln(130,370,590,370,'#d7b980',3);b+=svgText(160,155,'FOUNDATION BEARING / LOAD PATH',11)}
+   else{b+=rect(120,110,480,255,'#5d4d39','#d3b282',1);for(let i=0;i<6;i++)b+=ln(120,145+i*34,600,145+i*34,'#9a805c',1,'5 4');b+=rect(170,235,390,46,'#376a7b','#9bdde4',2);for(let x=215;x<540;x+=70)b+=rect(x,281,16,90,'#2b556b','#e4c18b',1);b+=svgText(130,92,'STRATUM / GROUNDWATER / BEARING DATA NOT PROVIDED',10,'#e8c38e')}
+  }else if(fam==='column'){
+   if(view==='iso'){b+=poly([[270,120],[390,120],[435,96],[315,96]],'#73a7b6','#c0eaf0',2)+poly([[270,120],[390,120],[390,340],[270,340]],'#35677c','#a8e2e8',2)+poly([[390,120],[435,96],[435,316],[390,340]],'#244c61','#8acdd7',2);for(let i=1;i<7;i++)b+=ln(270,120+i*220/7,390,120+i*220/7,'#8fc7d1',1);b+=rect(245,340,170,25,'#b68c57','#e5c590',1);b+=svgText(460,180,'SECTION / COMPOSITE CORE',9,'#e8c38e')}
+   else if(view==='plan'){b+=rect(260,120,190,190,'#36677a','#b5e6eb',2);b+=rect(282,142,146,146,'#173e52','#8fd4df',2);for(let x of [275,435])for(let y of [135,295])b+=circ(x,y,5,'#dfbd84','#dfbd84',1);b+=svgText(205,355,'COLUMN CROSS-SECTION / MATERIAL BUILD-UP',10)}
+   else if(view==='elevation'){b+=rect(290,95,130,255,'#376b7c','#9ce0e7',2);for(let i=0;i<8;i++)b+=ln(290,115+i*30,420,115+i*30,'#77b7c5',1);b+=ln(250,350,460,350,'#e2bd86',3);b+=svgText(260,380,'AXIAL / FLEXURE / SLENDERNESS REVIEW REQUIRED',9,'#e8c38e')}
+   else{b+=rect(270,100,170,280,'#315f72','#a4dfe7',2);for(let x of [290,420])b+=ln(x,105,x,375,'#e2bc84',3);for(let i=0;i<8;i++)b+=ln(276,115+i*35,434,115+i*35,'#77b9c9',1);b+=svgText(130,405,'REINFORCEMENT / COMPOSITE INTERFACE / CONFINEMENT DETAILS NOT DESIGNED',9,'#e8c38e')}
+  }else if(fam==='beam'){
+   if(view==='iso'){b+=poly([[125,185],[520,185],[595,150],[200,150]],'#6b9cad','#b5e9ee',2)+poly([[125,185],[520,185],[520,255],[125,255]],'#396b80','#a5e3e8',2)+poly([[520,185],[595,150],[595,220],[520,255]],'#285369','#85c9d5',2);for(let i=0;i<6;i++)b+=circ(210+i*55,218,14,'#071a27','#8fd2db',2);b+=svgText(145,300,'WEB / FLANGE / SHEAR CONNECTION CONCEPT',10,'#e8c38e')}
+   else if(view==='plan'){b+=rect(125,175,470,65,'#315f72','#a4e2e9',2);for(let i=0;i<7;i++)b+=circ(175+i*60,207,10,'#071a27','#8dd1dd',2);b+=svgText(130,280,'BEAM PLAN / SERVICE OPENINGS — COORDINATION REQUIRED',10)}
+   else if(view==='elevation'){b+=rect(140,185,440,80,'#386a7d','#a4e1e8',2);if(/vierendeel|truss|link|seismic/.test(n)){for(let i=0;i<6;i++)b+=ln(150+i*70,190,210+i*70,260,'#e3bd85',2)+ln(150+i*70,260,210+i*70,190,'#e3bd85',2)}else for(let i=0;i<8;i++)b+=circ(185+i*48,225,12,'#071a27','#8ed1dc',1.7);b+=svgText(140,300,'SPAN / SUPPORT / CAMBER / STABILITY NOT VERIFIED',10,'#e8c38e')}
+   else{b+=rect(175,155,370,95,'#376b7d','#a2e0e7',2);b+=rect(335,115,50,175,'#b08751','#e2c18e',2);b+=svgText(185,330,'SHEAR / FLEXURE / TORSION / DEFLECTION / CONNECTION DETAIL',10,'#e8c38e')}
+  }else if(fam==='slab'){
+   if(view==='iso'){b+=poly([[135,205],[450,205],[575,145],[260,145]],'#477e90','#b1e8ed',2)+poly([[135,205],[450,205],[450,260],[135,260]],'#315d72','#93d6e1',2)+poly([[450,205],[575,145],[575,200],[450,260]],'#24495d','#84cbd8',2);for(let i=0;i<5;i++)b+=ln(180+i*55,198-i*10,180+i*55,254-i*10,'#e0bd86',2);b+=svgText(150,305,'VOID / RIB / DECK / POST-TENSIONING ZONE',10,'#e8c38e')}
+   else if(view==='plan'){b+=rect(140,95,440,250,'#244e63','#9ee0e7',2);for(let x=170;x<570;x+=50)for(let y=125;y<330;y+=46){if(/bubbledeck|voided/.test(n))b+=circ(x,y,10,'#071a27','#e0bd86',1.3);else b+=rect(x-8,y-8,16,16,'#071a27','#78bdca',1)}b+=svgText(150,375,'PANEL / RIB / VOID LAYOUT — STRUCTURAL ANALYSIS REQUIRED',10)}
+   else if(view==='elevation'){b+=rect(130,185,460,55,'#3a6b7b','#a6e3e9',2);for(let x=155;x<575;x+=28)b+=ln(x,240,x,285,'#e2bc84',2);b+=ln(130,285,590,285,'#9bd4df',2);b+=svgText(135,325,'SLAB THICKNESS / SUPPORT CONDITIONS NOT SET',10,'#e8c38e')}
+   else{b+=rect(125,150,470,135,'#315f72','#9de0e7',2);for(let x=150;x<580;x+=55)b+=poly([[x,285],[x+22,285],[x+22,320],[x,320]],'#94724f','#d6b37e',1);b+=svgText(130,360,'PUNCHING / FLEXURE / SHEAR / VIBRATION / DIAPHRAGM CHECKS REQUIRED',9,'#e8c38e')}
+  }else if(fam==='roof'){
+   if(view==='iso'){b+=poly([[115,250],[355,105],[605,250],[355,320]],'#315e72','#a6e4e9',2);if(/space frame|grid-shell|diagrid|dome/.test(n)){for(let i=0;i<5;i++){b+=ln(145+i*48,235-i*23,355+i*36,300-i*14,'#d9bd87',1.5)+ln(355+i*36,300-i*14,565-i*48,235-i*23,'#87d0da',1.5)}}else{for(let i=0;i<8;i++)b+=ln(150+i*55,230-i*33,355,112,'#d9bd87',1.5);b+=ln(150,230,355,320,'#85cbd5',2)+ln(560,230,355,320,'#85cbd5',2)}b+=svgText(160,365,'ROOF LOAD PATH / WIND UPLIFT / DRAINAGE / MOVING SYSTEMS REVIEW',9,'#e8c38e')}
+   else if(view==='plan'){b+=rect(120,100,480,240,'#142f40','#a0e0e7',2);for(let i=1;i<7;i++)b+=ln(120+i*480/7,100,120+i*480/7,340,'#77bfc9',1.4);for(let i=1;i<4;i++)b+=ln(120,100+i*240/4,600,100+i*240/4,'#77bfc9',1.4);b+=svgText(135,375,'ROOF GRID / MODULE LAYOUT · SUPPORT AND DRAINAGE TO BE DESIGNED',9,'#e8c38e')}
+   else if(view==='elevation'){b+=path('M120 295 L360 105 L600 295','#9bdde5',4)+ln(120,295,600,295,'#9bdde5',3);for(let i=0;i<7;i++)b+=ln(150+i*35,270-i*27,360,105,'#d7b980',1.3);b+=svgText(135,335,'TRUSS / ARCH / MEMBRANE PROFILE · NOT A FABRICATION DRAWING',9,'#e8c38e')}
+   else{b+=rect(140,155,440,150,'#284d60','#97d9e2',2);b+=poly([[140,155],[360,70],[580,155]],'#3f7485','#b1e5e9',2);b+=svgText(150,340,'ANCHORS / BRACING / MEMBRANE PRESSURE / THERMAL / FIRE DETAIL',9,'#e8c38e')}
+  }else if(fam==='retaining-wall'){
+   if(view==='iso'){b+=poly([[170,170],[470,170],[555,120],[255,120]],'#977c5b','#e0bf8b',2)+poly([[170,170],[470,170],[470,335],[170,335]],'#456d7d','#a1dce4',2)+poly([[470,170],[555,120],[555,285],[470,335]],'#2b4e60','#86c8d3',2);for(let i=0;i<5;i++)b+=ln(255+i*48,125,255+i*48,295,'#d8b47a',2);b+=svgText(180,370,'BACKFILL / REINFORCEMENT / DRAINAGE / WALL SYSTEM',9,'#e8c38e')}
+   else if(view==='plan'){b+=rect(110,105,480,250,'#3e523f','#c0d2a2',1);b+=rect(300,105,60,250,'#3c6e80','#9cdfe6',2);for(let i=0;i<5;i++)b+=ln(300,125+i*45,220,125+i*45,'#ddba80',2);b+=svgText(120,385,'WALL ALIGNMENT / ANCHOR GRID / REINFORCED ZONE',10)}
+   else if(view==='elevation'){b+=rect(280,110,100,240,'#3b6e80','#a5e0e7',2);for(let i=0;i<6;i++)b+=ln(280,125+i*40,380,125+i*40,'#80bac6',1.2);b+=ln(120,350,590,350,'#d6b781',3);b+=svgText(125,100,'RETAINING FACE / COPING / DRAINAGE',10)}
+   else{b+=rect(130,110,245,260,'#977c58','#d9bc89',1);b+=rect(375,120,65,250,'#3f7183','#a2e1e7',2);b+=poly([[440,120],[585,65],[585,370],[440,370]],'#4c5a43','#c0d0a0',1);for(let i=0;i<4;i++)b+=ln(380,160+i*45,515,160+i*45,'#dfbb82',2);b+=svgText(130,405,'EARTH PRESSURE / WATER / SLIDING / OVERTURNING / GLOBAL STABILITY',9,'#e8c38e')}
+  }else{
+   // General structural frame / facade concept.
+   if(view==='iso'){b+=poly([[160,125],[450,125],[545,75],[255,75]],'#315e72','#a5e3e9',2)+poly([[160,125],[450,125],[450,340],[160,340]],'#1e455a','#8bd1db',2)+poly([[450,125],[545,75],[545,290],[450,340]],'#133448','#7ec5d2',2);for(let i=1;i<6;i++)b+=ln(160,125+i*215/6,450,125+i*215/6,'#7cc6d1',1.4);for(let x of [160,255,350,450])b+=ln(x,125,x,340,'#c3e3e6',3);for(let i=0;i<5;i++)b+=ln(160+i*58,125+i*43,255+i*58,168+i*43,'#e3ba7e',2);b+=svgText(170,370,'PRIMARY FRAME / LATERAL SYSTEM / CONNECTIONS TO BE ENGINEERED',9,'#e8c38e')}
+   else if(view==='plan'){b+=rect(135,100,450,260,'#16384b','#92d6e0',2);for(let x=180;x<565;x+=95)for(let y=145;y<335;y+=95)b+=rect(x-7,y-7,14,14,'#e1bd84','#e1bd84',1);for(let x=180;x<565;x+=95)b+=ln(x,100,x,360,'#6cb4c4',1,'5 5');for(let y=145;y<335;y+=95)b+=ln(135,y,585,y,'#6cb4c4',1,'5 5');b+=svgText(140,385,'GRID / CORE / SUPPORT POSITIONS ARE SYMBOLIC',10)}
+   else if(view==='elevation'){b+=rect(160,95,400,270,'#163b50','#8fd7e0',2);for(let i=1;i<6;i++)b+=ln(160,95+i*45,560,95+i*45,'#75b7c5',1.4);for(let x of [160,260,360,460,560])b+=ln(x,95,x,365,'#9bdfe5',2.5);for(let i=0;i<5;i++)b+=ln(160+i*80,95+i*54,260+i*80,149+i*54,'#d8b983',2);b+=svgText(160,390,'FRAME / BRACING ELEVATION · NO MEMBER CAPACITY CHECK',9,'#e8c38e')}
+   else{b+=rect(175,105,365,265,'#203f50','#91d8e2',2);for(let i=1;i<6;i++)b+=rect(175,105+i*43,365,7,'#9e815b','#d5b77e',1);for(let x of [205,350,500])b+=rect(x,105,9,265,'#47778a','#9ddde4',1);b+=svgText(180,405,'LOAD PATH / DRIFT / STABILITY / CONNECTIONS REQUIRE ANALYSIS',9,'#e8c38e')}
+  }
+  return svgShell(rec,view,b);
+ }
+ function viewFeature(rec,view){const n=rec.name.toLowerCase();if(/window/.test(n))return viewWindow(rec,view);if(/stair/.test(n))return viewStair(rec,view);if(/elevation|floor plan|building front/.test(n))return viewBuilding(rec,view);if(/wall/.test(n))return viewStructural({...rec,generatorFamily:'retaining-wall'},view);if(/roof|terrace|ceiling|solar panel/.test(n))return viewStructural({...rec,generatorFamily:'roof'},view);
+  let b='';const site=/pool|garden|landscape|parking|driveway|gate|boundary/.test(n),room=/room|kitchen|bathroom|dining|office/.test(n);
+  if(site){if(view==='iso'){b+=poly([[115,245],[420,245],[580,170],[275,170]],'#254b45','#91d8bd',2)+poly([[115,245],[420,245],[420,325],[115,325]],'#234a52','#8ed5ce',2)+poly([[420,245],[580,170],[580,250],[420,325]],'#193843','#78c2cf',2);b+=rect(220,205,105,55,'#1d6680','#8bdce7',2)+circ(445,230,30,'#315e47','#9cddb6',2);b+=svgText(135,365,'SITE / ACCESS / DRAINAGE / LANDSCAPE CONCEPT',10)}else if(view==='plan'){b+=rect(100,90,520,270,'#1e483e','#8bd4ab',2);b+=rect(140,120,160,75,'#1f6b88','#84dbe7',1.5);b+=rect(335,120,245,75,'#34586b','#abdde6',1.5);for(let i=0;i<5;i++)b+=circ(165+i*85,285,20,'#426a45','#aed29e',1.5);b+=svgText(130,390,'SITE ZONES / ACCESS ROUTES / LANDSCAPE SYMBOLS',10)}else{b+=rect(120,145,470,175,'#274c49','#91d5b2',2);b+=rect(180,175,130,100,'#1f6980','#8adce4',2);b+=rect(370,180,160,90,'#476448','#acd19e',2);b+=svgText(130,355,'SITE FEATURE / LEVELS / EDGE TREATMENT',10)}}
+  else if(room){if(view==='iso'){b+=poly([[160,230],[430,230],[525,175],[255,175]],'#315d70','#a5e3e9',2)+poly([[160,230],[430,230],[430,340],[160,340]],'#1f4659','#96dbe4',2)+poly([[430,230],[525,175],[525,285],[430,340]],'#173649','#7fc8d5',2);b+=rect(220,255,70,40,'#926f4e','#e1bd88',1)+rect(320,260,65,35,'#487383','#a8e0e7',1);b+=svgText(170,370,'ROOM / FIXTURE LAYOUT CONCEPT',10)}else{b+=rect(145,100,430,250,'#112e40','#98d9e1',2);b+=ln(360,100,360,350,'#78c4d0',2)+ln(145,225,575,225,'#78c4d0',2);b+=rect(190,145,110,55,'#315d70','#aedfe6',1.5)+rect(400,255,120,55,'#315d70','#aedfe6',1.5);b+=svgText(160,380,'ROOM ZONING / FURNITURE SYMBOLS / CLEARANCE REVIEW',9,'#e8c38e')}}
+  else{if(view==='iso'){b+=poly([[175,155],[430,155],[520,110],[265,110]],'#315a6b','#a4e2e8',2)+poly([[175,155],[430,155],[430,320],[175,320]],'#214659','#93d7e1',2)+poly([[430,155],[520,110],[520,275],[430,320]],'#173649','#75c3d1',2);for(let i=0;i<4;i++)b+=rect(205+i*48,190,24,45,'#4c7b89','#acdfe6',1);b+=svgText(185,355,'SYSTEM / COMPONENT MODULE · SERVICE ROUTES REQUIRE COORDINATION',9)}else if(view==='plan'){b+=rect(135,100,450,250,'#15384a','#8ed2dc',2);for(let i=0;i<5;i++)b+=circ(200+i*78,220,22,'#214b60','#e0bc82',1.5);b+=path('M160 315 L240 315 L240 135 L500 135','#e0bc82',3,'none','7 5');b+=svgText(145,380,'LAYOUT / DEVICE / SERVICE CONNECTION SCHEMATIC',10)}else{b+=rect(165,110,390,225,'#23495b','#90d5de',2);for(let i=0;i<4;i++)b+=rect(190+i*82,145,48,150,'#2f6277','#a1dfe6',1.5);b+=svgText(170,375,'INSTALLATION / ACCESS / MAINTENANCE CLEARANCE REQUIRED',9)}}
+  if(view==='section'){b+=ln(125,375,600,375,'#dbb983',2);b+=svgText(130,360,'INTERFACES / SERVICE CLEARANCES / FIRE AND ACCESSIBILITY REVIEW',9,'#e8c38e')}
+  return svgShell(rec,view,b);
+ }
+ function resolveFamily(rec){if(rec.group==='building')return'building';if(rec.group==='staircase')return'staircase';if(rec.group==='window')return'window';if(rec.group==='future-structural')return rec.generatorFamily;if(rec.group==='architecture')return'feature';return'feature'}
+ function renderView(rec,view){const fam=resolveFamily(rec);if(fam==='building')return viewBuilding(rec,view);if(fam==='staircase'||fam==='structural-staircase')return viewStair(rec,view);if(fam==='window')return viewWindow(rec,view);if(['structural','foundation','column','beam','slab','roof','retaining-wall'].includes(fam))return viewStructural(rec,view);return viewFeature(rec,view)}
+ function inputsRequired(rec){const fam=resolveFamily(rec);const common=['Verified site / geometry survey and relevant boundary constraints','Project-specific dimensions, levels and tolerances','User-confirmed governing jurisdiction, code and edition','Material grades, product data and fabrication / installation constraints','Loads, exposure, occupancy and performance objectives'];const extra={building:['Architectural brief and space programme','Storey count, floor-to-floor heights and plot geometry','Geotechnical investigation and groundwater data','Fire strategy, accessibility, egress and MEP coordination'],staircase:['Total rise and floor-to-floor height','Clear stair width, riser, tread, landing and headroom','Occupancy / egress demand, handrail and guarding requirements','Support locations, material, connections and vibration criteria'],window:['Opening width / height / sill / head and wall build-up','Glazing make-up, safety classification and frame properties','Wind pressure, water penetration, air leakage and thermal/acoustic targets','Anchorage, flashing, drainage and maintenance access'],foundation:['Borehole / CPT / SPT logs, groundwater and laboratory soil data','Column/wall reactions, moments, lateral loads and uplift','Settlement criteria, liquefaction and global stability where relevant','Construction sequence, excavation support and adjacent assets'],column:['Axial force, bending moments, shear and effective lengths','Section dimensions, steel/concrete grade and restraint','Fire rating, connection/joint details and seismic ductility demands'],beam:['Span, support condition, tributary loads and load combinations','Section/material properties, bracing and connection data','Deflection, vibration, fatigue and fire performance requirements'],slab:['Panel spans, support/grid, openings and load distribution','Concrete/steel/deck or void system product data','Punching shear, diaphragm, deflection, vibration and fire criteria'],roof:['Roof span, support geometry, wind uplift and maintenance actions','Drainage, ponding, rain/snow where applicable and thermal actions','Anchorage, bracing, moving mechanism and fail-safe requirements'], 'retaining-wall':['Retained height, backfill profile, surcharge and nearby structures','Soil strength, unit weight, groundwater, drainage and seismic parameters','Foundation embedment, global stability domain and construction stages'],structural:['Structural grid, height, spans and diaphragm/core arrangement','Dead/live/wind/seismic actions and governing load combinations','Material/connection properties, fire protection and erection sequence'],feature:['Element dimensions and interface conditions','Performance targets (fire, thermal, acoustic, lighting, airflow or access as applicable)','Equipment/product schedules and maintenance clearances']};return [...common,...(extra[fam]||extra.feature)]}
+ function scheduleItems(rec){const fam=resolveFamily(rec);const base={building:['Site preparation / setting-out','Substructure / foundations','Primary frame and lateral system','Floor / roof system','External envelope and openings','Stair / lift / vertical circulation','MEP / fire / life-safety systems','Finishes and external works'],staircase:['Flight / tread units','Landing and support spine/stringers','Balustrade / handrail / guarding','Connections, anchors and bearings','Fire / slip / edge protection'],window:['Frame and sub-frame','Glazing / infill panels','Sash, hinges, rollers or operators','Gaskets, sealants and flashings','Anchors, safety restraints and hardware'],foundation:['Raft / pile / caisson / shaft elements','Reinforcement / structural steel','Pile caps / ground beams / connection plates','Ground improvement / geosynthetics where applicable','Drainage / waterproofing / instrumentation'],column:['Column section / shell / concrete infill','Longitudinal reinforcement or steel core','Transverse ties / stiffeners / confinement','Splices, base plates and connections','Fire / corrosion protection'],beam:['Beam section / web / flanges','Prestressing or reinforcement','Shear connectors / stiffeners / links','End connections / bearings / anchors','Fire / corrosion protection'],slab:['Slab plate / deck / precast units','Ribs / void formers / topping','Reinforcement or prestressing','Shear studs / diaphragm connectors','Edge / opening trims and fire protection'],roof:['Primary truss / space frame / shell','Purlins / secondary members / bracing','Roof skin / membrane / ETFE / panels','Anchors / joints / moving mechanisms','Drainage / PV / access / safety systems'],'retaining-wall':['Retaining wall stem / facing units','Base / footing / piles / anchors','Reinforcement / soil reinforcement','Drainage, filter and waterproofing','Coping, instrumentation and erosion control'],structural:['Columns / mega-frames / core / braces','Diagrid / outriggers / tube system members','Connections, gussets and splices','Diaphragm / collectors / foundations','Fire / corrosion protection and monitoring'],feature:['Primary component / assembly','Supporting frame / substrate','Fixings, sealants and interfaces','Services, controls and accessories','Access, fire and maintenance provisions']};return (base[fam]||base.feature).map((item,i)=>({item,quantity:'NOT CALCULATED',unit:'TBD',basis:'Requires project dimensions, material specifications and verified details',status:'REQUIRES_EXTERNAL_DATA'}))}
+ function reviewChecks(rec){const fam=resolveFamily(rec);const checks={building:['Planning / FAR / setback and occupancy','Gravity + wind + seismic load path','Frame / diaphragm / torsion / drift / stability','Geotechnical bearing / settlement / liquefaction','Fire / egress / accessibility / lift / MEP'],staircase:['Egress capacity and travel distance','Riser / tread / landing / headroom / width','Support / anchorage / vibration / fatigue','Handrail / guarding / slip resistance / fire'],window:['Wind pressure / deflection / glass safety','Air / water penetration and drainage','Thermal / solar / acoustic performance','Frame anchors / edge distance / sealant durability'],foundation:['Bearing / uplift / sliding / lateral resistance','Total and differential settlement','Liquefaction / downdrag / groundwater','Global stability / construction sequence'],column:['Axial-flexure interaction / shear','Slenderness / local buckling / second-order effects','Ductility / confinement / splices / base connection','Fire / corrosion / fatigue where relevant'],beam:['Bending / shear / torsion / interaction','Lateral-torsional / local buckling','Deflection / vibration / fatigue','Shear connection / support / anchorage'],slab:['Flexure / one-way shear / punching shear','Deflection / vibration / cracking','Diaphragm / collector / openings','Fire resistance / robustness / construction stages'],roof:['Wind uplift / load path / bracing','Ponding / drainage / rainwater / maintenance loads','Moving mechanisms / fail-safe / fatigue','Fire / access / fall protection / thermal effects'],'retaining-wall':['Active/passive earth pressure and surcharge','Sliding / overturning / bearing / settlement','Global slope stability and deep-seated failure','Groundwater / drainage / erosion / seismic loading'],structural:['Global stability / drift / P-Delta / torsion','Member buckling / connection hierarchy','Diaphragm / collector / foundation load path','Robustness / progressive collapse / fire / erection'],feature:['Dimensional coordination and interface tolerances','Code / accessibility / egress applicability','Performance verification with product/test evidence','Fire / environmental / maintenance review']};return checks[fam]||checks.feature}
+ function modelContext(){const m=window.TERRAVEX_MANSION_STUDIO||{};let report=null;try{report=m.getReport?.()||null}catch(_){}const v=values();return {capturedAt:new Date().toISOString(),currentFormValues:v,existingMansionModelAvailable:!!m.getLatest?.(),existingModelSummary:m.getLatest?.()?{storeys:m.getLatest().levels,buildingHeightM:m.getLatest().buildingHeight,dimensionLengthM:m.getLatest().dimensionLength,dimensionWidthM:m.getLatest().dimensionWidth,buildingUse:m.getLatest().buildingUse,shape:m.getLatest().shape}:null,existingModelFieldUseStatus:report?.fieldUseStatus||'NOT VERIFIED',note:'Values are copied from the existing form/model state. They have not been independently verified or treated as approved design inputs.'}}
+ function outputStatus(rec){const fam=resolveFamily(rec);const existingBuilding=!!window.TERRAVEX_MANSION_STUDIO?.runDesignPipeline&&fam==='building';return {implementationStatus:'PARTIALLY_IMPLEMENTED',verificationStatus:'PRELIMINARY',approvalStatus:'PENDING_PROFESSIONAL_REVIEW',conceptRenderer:'IMPLEMENTED_AND_TESTED_WITHIN_DEFINED_SCOPE',engineeringSolver:'NOT_IMPLEMENTED_FOR_THIS_CATALOG_ENTRY',existingBuildingStudioIntegration:existingBuilding?'EXISTING_GENERATOR_AVAILABLE':'NOT_MAPPED_TO_A_DEDICATED_SOLVER',constructionStatus:'NOT_FOR_CONSTRUCTION'}}
+ function renderCard(rec){const description=rec.description?`<p>${esc(rec.description)}</p>`:'<p class="tvx-cat-no-desc">The supplied PDF lists this design name without a technical description.</p>';return `<article class="tvx-cat-card"><div class="tvx-cat-card-head"><span>${esc(groupName(rec.group))}</span><small>PDF p.${rec.pdfPage} · ${esc(rec.category)}</small></div><b>${esc(rec.name)}</b>${description}<button type="button" data-tvxc-select="${esc(rec.id)}">Generate concept outputs</button></article>`}
+ function renderResults(){const host=$('tvxPdfCatalogResults');if(!host)return;const q=String($('tvxPdfCatalogSearch')?.value||'').trim().toLowerCase(),g=$('tvxPdfCatalogGroup')?.value||'all',c=$('tvxPdfCatalogCategory')?.value||'all';filtered=CATALOG.filter(r=>(g==='all'||r.group===g)&&(c==='all'||r.category===c)&&(!q||[r.name,r.description,r.category,r.group,r.id].join(' ').toLowerCase().includes(q)));const shown=filtered.slice(0,pageLimit);host.innerHTML=shown.length?`<div class="tvx-cat-results-grid">${shown.map(renderCard).join('')}</div>`:'<p class="tvx-cat-no-desc">No catalogue entry matches this search.</p>';const meta=$('tvxPdfCatalogMeta');if(meta)meta.textContent=`Showing ${shown.length} of ${filtered.length} matching PDF entries · ${CATALOG.length} total · all original names preserved`;const more=$('tvxPdfCatalogMore');if(more){more.hidden=shown.length>=filtered.length;more.textContent=`Show next ${Math.min(24,filtered.length-shown.length)} designs (${filtered.length-shown.length} remaining)`}}
+ function renderCategoryFilter(){const g=$('tvxPdfCatalogGroup')?.value||'all',el=$('tvxPdfCatalogCategory');if(!el)return;const opts=g==='future-structural'?SUBGROUPS:g==='all'?[]:CATALOG.filter(x=>x.group===g).map(x=>x.category).filter((v,i,a)=>a.indexOf(v)===i);el.innerHTML='<option value="all">All categories</option>'+opts.map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join('');el.disabled=opts.length===0}
+ function renderSelected(rec){selected=rec;const views=VIEW_DEFS.map(([id,title,desc])=>({id,title,desc,svg:renderView(rec,id)}));selectedViews=views;const out=$('tvxPdfCatalogOutputs');if(!out)return;const ctx=modelContext(),status=outputStatus(rec),items=scheduleItems(rec),requirements=inputsRequired(rec),checks=reviewChecks(rec);out.hidden=false;out.innerHTML=`<div class="tvx-cat-output-head"><div><small>SELECTED PDF CATALOG DESIGN</small><h4>${esc(rec.name)}</h4><p>${esc(rec.description||'The source document provides a design name only; no further description was supplied.')}</p><div class="tvx-cat-status-row"><span>${esc(groupName(rec.group))}</span><span>${esc(rec.category)}</span><span>Source: ${esc(SOURCE)} · page ${rec.pdfPage}</span></div></div><button type="button" id="tvxPdfCatalogClear">Clear selected output</button></div><div class="tvx-cat-output-warning"><b>CONCEPT OUTPUT ONLY · NOT FOR CONSTRUCTION</b><span>4 schematic views are generated for the selected catalogue entry. These are parametric vector illustrations, not a validated 3D CAD/BIM model, structural solver result, approved drawing or code-compliant design.</span></div><div class="tvx-cat-view-grid">${views.map(v=>`<article class="tvx-cat-view-card"><div><b>${esc(v.title)}</b><small>${esc(v.desc)}</small></div><div class="tvx-cat-svg-wrap">${v.svg}</div></article>`).join('')}</div><div class="tvx-cat-output-columns"><article><h5>PROJECT INPUT SNAPSHOT</h5><p class="tvx-cat-small">${ctx.existingModelSummary?`Existing Mansion Studio model: ${esc(String(ctx.existingModelSummary.storeys??'—'))} storeys · ${esc(String(ctx.existingModelSummary.dimensionLengthM??'—'))} m × ${esc(String(ctx.existingModelSummary.dimensionWidthM??'—'))} m footprint envelope fields.`:'No completed existing Mansion Studio model detected. Current form values are retained as unverified inputs.'}</p><p class="tvx-cat-small">Jurisdiction: ${esc(ctx.currentFormValues.jurisdiction||'not supplied')} · Code profile: ${esc(ctx.currentFormValues.codeProfile||'not supplied')} · Current preset: ${esc(ctx.currentFormValues.existingPreset||'not selected')}</p><h5>REQUIRED INPUTS BEFORE ENGINEERING DESIGN</h5><ul>${requirements.map(x=>`<li>${esc(x)}</li>`).join('')}</ul></article><article><h5>PRELIMINARY COMPONENT / BOQ REGISTER</h5><div class="tvx-cat-table-wrap"><table><thead><tr><th>Item</th><th>Quantity</th><th>Unit</th><th>Status</th></tr></thead><tbody>${items.map(x=>`<tr><td>${esc(x.item)}</td><td>${esc(x.quantity)}</td><td>${esc(x.unit)}</td><td>${esc(x.status)}</td></tr>`).join('')}</tbody></table></div><p class="tvx-cat-small">No quantities or market rates are fabricated. Quantity take-off is pending verified geometry, specifications and applicable measurement rules.</p></article><article><h5>DEVIL'S ADVOCATE REVIEW CHECKLIST</h5><ul>${checks.map(x=>`<li>${esc(x)} — <b>NOT RUN / INPUT REQUIRED</b></li>`).join('')}</ul><h5>IMPLEMENTATION / VERIFICATION / APPROVAL</h5><p class="tvx-cat-status-lines">${esc(status.implementationStatus)} · ${esc(status.verificationStatus)} · ${esc(status.approvalStatus)}<br>Concept renderer: ${esc(status.conceptRenderer)}<br>Dedicated engineering solver: ${esc(status.engineeringSolver)}<br>Existing studio integration: ${esc(status.existingBuildingStudioIntegration)}</p></article></div><div class="tvx-cat-export-actions"><button type="button" id="tvxPdfCatalogExportSvg">Download 4-view drawing sheet (SVG)</button><button type="button" id="tvxPdfCatalogExportHtml">Download technical report (HTML)</button><button type="button" id="tvxPdfCatalogExportJson">Download design specification (JSON)</button><button type="button" id="tvxPdfCatalogExportCsv">Download BOQ register (CSV)</button></div><p class="tvx-cat-foot">Source note: exact design names and any descriptions shown above are extracted from the supplied 9-page PDF. Entries on pages 1–3 without descriptions are intentionally left without invented technical descriptions. The catalog's own engineering note on page 9 requires project geometry, loads, verified material data, geotechnical investigation where relevant, environmental conditions, governing code edition and qualified professional approval.</p>`;
+  $('tvxPdfCatalogClear')?.addEventListener('click',()=>{selected=null;selectedViews=null;out.hidden=true;out.innerHTML='';$('tvxPdfCatalogMeta').textContent='Selection cleared. Choose another design.'});
+  $('tvxPdfCatalogExportSvg')?.addEventListener('click',exportSvgSheet);$('tvxPdfCatalogExportHtml')?.addEventListener('click',exportHtmlReport);$('tvxPdfCatalogExportJson')?.addEventListener('click',exportJson);$('tvxPdfCatalogExportCsv')?.addEventListener('click',exportCsv);
+ }
+ function applyToExistingStudio(rec){const m=window.TERRAVEX_MANSION_STUDIO||{};let note='Catalog concept renderer used; no existing solver maps to this component.';if(rec.group==='building'&&typeof m.applyDesignPreset==='function'){
+   const n=rec.name.toLowerCase();let preset='modern_mansion';if(/eco|green|agro|terr(a|a)park|garden|sustainable|nature/.test(n))preset='biophilic_home';else if(/tower|height|airport|mall|industrial|hospital|campus|commercial|data|expo|arena|government|mixed-use|mobility|logi|max/.test(n))preset='urban_apartment';else if(/villa|residence|elder|harmony|coldchain|pharma/.test(n))preset='modern_mansion';else if(/modu|timber|rebuild|adaptive/.test(n))preset='japanese_flexible';else if(/flood|aqua|water/.test(n))preset='tropical_villa';try{const ok=m.applyDesignPreset(preset,{run:false});if(ok&&typeof m.runDesignPipeline==='function')m.runDesignPipeline();note='Existing Mansion Studio family preset applied as a starting point: '+preset+'. The PDF concept itself remains a separate conceptual overlay; this is not a unique solver for that named building.'}catch(e){note='Existing building generator could not refresh: '+String(e.message||e)}}
+  else if(rec.group==='staircase'||(rec.group==='architecture'&&/staircase/i.test(rec.name))){const el=$('tvxMansionStairType');if(el){const n=rec.name.toLowerCase();const v=/spiral|helix|helical|curved/.test(n)?'spiral':/scissor/.test(n)?'scissor':/straight/.test(n)?'straight':/l-shaped|winder/.test(n)?'L':'dogleg';if(Array.from(el.options).some(o=>o.value===v)){el.value=v;el.dispatchEvent(new Event('change',{bubbles:true}));note='Existing stair selector updated to closest supported input: '+v+'. Detailed catalogue illustration remains conceptual.'}}}
+  else if(rec.group==='window'||(rec.group==='architecture'&&/window/i.test(rec.name))){const el=$('tvxWindowType');if(el){const n=rec.name.toLowerCase();const v=/sliding|folding/.test(n)?'sliding':/louver/.test(n)?'louver':/casement|tilt|pivot/.test(n)?'casement':/curtain/.test(n)?'curtainwall':'fixed';if(Array.from(el.options).some(o=>o.value===v)){el.value=v;el.dispatchEvent(new Event('change',{bubbles:true}));note='Existing facade window selector updated to closest supported input: '+v+'. Specialized glazing performance remains unverified.'}}}
+  else if(rec.group==='architecture'&&/green building|solar|terrace/i.test(rec.name)){const el=$('tvxFacadeStyle');if(el&&Array.from(el.options).some(o=>o.value==='biophilic')){el.value='biophilic';el.dispatchEvent(new Event('change',{bubbles:true}));note='Existing facade/roof workflow refreshed with a biophilic/concept preset; discipline-specific analysis is still required.'}}
+  return note;
+ }
+ function renderCatalogResultsAndInfo(){const counts=Object.entries(GROUP_COUNTS).map(([g,n])=>`${groupName(g)}: ${n}`).join(' · ');const meta=$('tvxPdfCatalogIntro');if(meta)meta.textContent=`${CATALOG.length} exact PDF-derived entries · ${counts} · 9 source pages inspected`}
+ function download(name,content,mime){const blob=new Blob([content],{type:mime}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1200)}
+ function selectedPack(){if(!selected)throw new Error('Select a catalog design first.');const ctx=modelContext(),views=selectedViews||VIEW_DEFS.map(([id,title,desc])=>({id,title,desc,svg:renderView(selected,id)}));return {schemaVersion:'terravex-design-catalog.v58',generatedAt:new Date().toISOString(),source:{file:SOURCE,pageCount:9,pdfPage:selected.pdfPage,sourceSection:selected.sourceSection,extraction:'PDF text layer; original names retained'},design:selected,projectContext:ctx,outputs:{views:views.map(v=>({id:v.id,title:v.title,type:'schematic SVG',editable3DModel:false,constructionReady:false})),componentSchedule:scheduleItems(selected),requiredInputs:inputsRequired(selected),professionalReviewChecklist:reviewChecks(selected)},status:outputStatus(selected),limitations:['Conceptual output only; not a construction drawing or approved engineering design.','No structural solver, finite-element analysis, code compliance, foundation design or geotechnical analysis is executed by the catalog renderer.','Component schedule quantities and market costs are not calculated without verified dimensions, specifications and rates.','3D view is a static isometric/2.5D SVG illustration, not a navigable editable 3D mesh or BIM/IFC model.','Project form values are copied as unverified context; they are not independently surveyed or validated.']}}
+ function exportSvgSheet(){const p=selectedPack(),views=selectedViews;const pieces=views.map((v,i)=>{const x=(i%2)*720,y=Math.floor(i/2)*430,inside=v.svg.replace(/^<svg[^>]*>/,'').replace(/<\/svg>\s*$/,'');return `<svg x="${x}" y="${y}" width="720" height="430" viewBox="0 0 720 430">${inside}</svg>`}).join('');const svg=`<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="900" viewBox="0 0 1440 900"><rect width="1440" height="900" fill="#061724"/>${pieces}</svg>`;download(p.design.id+'-4-view-concept-sheet.svg',svg,'image/svg+xml')}
+ function exportJson(){const p=selectedPack();download(p.design.id+'-design-specification.json',JSON.stringify(p,null,2),'application/json')}
+ function exportCsv(){const p=selectedPack(),rows=[['Design ID','Design name','Source page','BOQ item','Quantity','Unit','Basis','Status'],...p.outputs.componentSchedule.map(x=>[p.design.id,p.design.name,p.design.pdfPage,x.item,x.quantity,x.unit,x.basis,x.status])];const csv=rows.map(r=>r.map(v=>'"'+String(v??'').replace(/"/g,'""')+'"').join(',')).join('\r\n');download(p.design.id+'-preliminary-boq-register.csv',csv,'text/csv;charset=utf-8')}
+ function exportHtmlReport(){const p=selectedPack(),views=selectedViews;const html=`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(p.design.name)} · TERRAVEX Design Report</title><style>body{font:14px Arial,sans-serif;margin:24px;color:#1a2b35}h1,h2,h3{color:#124a60} .warning{padding:12px;background:#fff2dc;border:1px solid #d5a65a;font-weight:bold}.views{display:grid;grid-template-columns:1fr 1fr;gap:10px}.views svg{width:100%;height:auto;background:#061724;border:1px solid #9ab2bb}table{border-collapse:collapse;width:100%}td,th{border:1px solid #aebbc2;padding:6px;text-align:left;vertical-align:top}li{margin:5px 0}small{color:#5c737e}@media print{button{display:none}.views{break-inside:avoid}}</style></head><body><h1>${esc(p.design.name)}</h1><div class="warning">CONCEPT OUTPUT ONLY · NOT FOR CONSTRUCTION · No structural solver, code approval or construction-ready CAD/BIM is generated by this catalog renderer.</div><p><b>Catalog:</b> ${esc(groupName(p.design.group))} · ${esc(p.design.category)} · ${esc(SOURCE)} page ${p.design.pdfPage}</p><p>${esc(p.design.description||'No description was supplied for this entry in the source PDF.')}</p><h2>Concept visual outputs</h2><div class="views">${views.map(v=>`<section><h3>${esc(v.title)}</h3>${v.svg}</section>`).join('')}</div><h2>Project context</h2><pre>${esc(JSON.stringify(p.projectContext,null,2))}</pre><h2>Required inputs</h2><ul>${p.outputs.requiredInputs.map(x=>`<li>${esc(x)}</li>`).join('')}</ul><h2>Preliminary component / BOQ register</h2><table><tr><th>Item</th><th>Quantity</th><th>Unit</th><th>Basis</th></tr>${p.outputs.componentSchedule.map(x=>`<tr><td>${esc(x.item)}</td><td>${esc(x.quantity)}</td><td>${esc(x.unit)}</td><td>${esc(x.basis)}</td></tr>`).join('')}</table><h2>Engineering review checklist</h2><ul>${p.outputs.professionalReviewChecklist.map(x=>`<li>${esc(x)} — NOT RUN / INPUT REQUIRED</li>`).join('')}</ul><h2>Status</h2><pre>${esc(JSON.stringify(p.status,null,2))}</pre><h2>Limitations</h2><ul>${p.limitations.map(x=>`<li>${esc(x)}</li>`).join('')}</ul><p><small>Generated ${esc(p.generatedAt)} · Source names and descriptions are extracted from the supplied PDF. Review the source PDF pages for original context.</small></p></body></html>`;download(p.design.id+'-technical-concept-report.html',html,'text/html;charset=utf-8')}
+ function selectDesign(id){const rec=CATALOG.find(x=>x.id===id);if(!rec)return;const applyNote=applyToExistingStudio(rec);renderSelected(rec);const note=$('tvxPdfCatalogApplyNote');if(note)note.textContent=applyNote;const panel=$('tvxPdfCatalogOutputs');panel?.scrollIntoView?.({behavior:'smooth',block:'start'});}
+ function init(){if(!$('tvxPdfDesignCatalog'))return;renderCategoryFilter();renderCatalogResultsAndInfo();renderResults();$('tvxPdfCatalogSearch')?.addEventListener('input',()=>{pageLimit=24;renderResults()});$('tvxPdfCatalogGroup')?.addEventListener('change',()=>{pageLimit=24;renderCategoryFilter();renderResults()});$('tvxPdfCatalogCategory')?.addEventListener('change',()=>{pageLimit=24;renderResults()});$('tvxPdfCatalogMore')?.addEventListener('click',()=>{pageLimit+=24;renderResults()});$('tvxPdfCatalogResults')?.addEventListener('click',e=>{const b=e.target.closest('[data-tvxc-select]');if(b)selectDesign(b.dataset.tvxcSelect)});const gate=$('tvxDesignCatalogSourceGate');if(gate)gate.innerHTML='<b>PDF DESIGN CATALOG STATUS: SOURCE INSPECTED · 225 RECORDS AVAILABLE</b><p>All 225 catalogue entries from the supplied 9-page PDF are indexed below: 32 building concepts, 33 architectural categories, 20 staircase types, 20 window types and 120 future-oriented structural concepts in 8 categories. The PDF provides descriptions for the 120 future structural entries; names without descriptions remain name-only.</p><div>Catalog registry: IMPLEMENTED · Concept preview generation: PRELIMINARY · Engineering approval: PENDING PROFESSIONAL REVIEW</div>';renderCatalogResultsAndInfo();}
+ const api={release:'v58',source:SOURCE,records:CATALOG,counts:GROUP_COUNTS,find:id=>CATALOG.find(x=>x.id===id)||null,search:(q='',group='all',category='all')=>CATALOG.filter(r=>(group==='all'||r.group===group)&&(category==='all'||r.category===category)&&(!q||[r.name,r.description,r.category,r.group].join(' ').toLowerCase().includes(String(q).toLowerCase()))),select:selectDesign,getSelected:()=>selected,renderView,selectedPack,exportSvgSheet,exportHtmlReport,exportJson,exportCsv,status:{implementationStatus:'PARTIALLY_IMPLEMENTED',verificationStatus:'PRELIMINARY',approvalStatus:'PENDING_PROFESSIONAL_REVIEW'}};
+ window.TERRAVEX_DESIGN_CATALOG_V58=api;
+ const old=window.TERRAVEX_BACKGROUND_ORCHESTRATOR;if(old)old.catalogStatus=api.status;
+ if(typeof document!=='undefined'){if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init,{once:true});else init()}
+})();
+
