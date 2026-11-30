@@ -1,11 +1,13 @@
 IGERS-POWERCORE · GITHUB PAGES RELEASE
-Release: 2026-10-15-atmosphere-rf-v1
+Release: 2026-11-30-startup-recovery-v1
 
-This ZIP is a flat static-site root package with the Visual Command Deck, Admin Machine Control and Defensive Modular Workspace (passive awareness, resilience grid, local incident notes and backup-power estimate). Extract it and upload the files inside directly to the repository publishing root; do not upload the ZIP file alone or add a second nested project folder. Enable GitHub Pages from your chosen branch and /(root). The package includes index.html and the runtime assets.
+বাংলা: এটি IGERS-POWERCORE-এর GitHub Pages ওয়েব প্যাকেজ। ZIP extract করে ভেতরের root-level ফাইলগুলো repository publishing root-এ upload করবে। বাইরের multi-platform ZIP সরাসরি upload করবে না। index.html repository root-এ থাকতে হবে।
+
+English: This is the IGERS-POWERCORE WEB / GitHub Pages package (not the outer multi-platform upload kit and not the Android/Windows ZIPs). Extract the ZIP and upload its 93 root-level website files directly to the IGERS-POWERCORE repository publishing root. Do not upload the outer ZIP as the website, do not upload this ZIP as one file, and do not create a nested IGERS-POWERCORE-main folder. The index.html must sit directly in the publishing root. Enable GitHub Pages from your chosen branch and /(root). The package includes index.html and the runtime assets.
 
 For code testing on a machine with Node.js, run: node calculation-regression-tests.cjs
 For reproducible staging, run: npm run build (the static build is created under dist/).
 
-After commit, check Actions / Pages deployment status. In View Source, verify meta[name="igers-engineering-release"] is 2026-10-15-atmosphere-rf-v1. Hard-refresh with Ctrl+Shift+R.
+After commit, check Actions / Pages deployment status. In View Source, verify meta[name="igers-engineering-release"] is 2026-11-30-startup-recovery-v1. Hard-refresh with Ctrl+Shift+R.
 
 Live external APIs, browser-specific graphics/WebGL and GitHub-hosted deployment must be verified on the deployed URL; static package checks cannot guarantee external feed uptime.

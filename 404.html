@@ -14,9 +14,10 @@
 <script>
 (function(){
   var target='/IGERS-POWERCORE/';
-  if(location.pathname!==target && location.pathname.indexOf('/IGERS-POWERCORE/')===0){
-    history.replaceState({},'',target);
-    location.reload();
+  var marker='/IGERS-POWERCORE/';
+  var markerAt=location.pathname.indexOf(marker);
+  if(markerAt>=0 && location.pathname!==target){
+    location.replace(location.pathname.slice(0,markerAt)+target+location.hash);
   }
 })();
 </script>

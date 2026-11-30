@@ -1,6 +1,7 @@
 /* IGERS POWERCORE SMART APP SHELL · navigation-only layer. Original panels/modules remain intact. */
 (function () {
   'use strict';
+  try {
   if (window.__igersAppShellV2) return;
   window.__igersAppShellV2 = true;
 
@@ -529,7 +530,7 @@
     history.replaceState(currentState, '', location.hash);
   }
   window.__igersAppShell = {
-    version: '2.1.0',
+    version: '2.1.1',
     categories: categoryData.map((category) => ({ title: category.title, features: category.links.length })),
     showDashboard: () => showDashboard(true),
     showCategory: (index) => showCategory(index, true),
@@ -538,4 +539,21 @@
     getState: () => ({ view: body.dataset.igersView, activePanel: main.querySelector(':scope > section[data-igers-active-panel="true"]')?.id || null, targetId: currentState?.targetId || null, category: currentState?.category ?? null, categoryCount: categoryData.length, featureCount: allFeatureCount, historyIndex: currentState?.index ?? 0 }),
     getPanelIds: () => allFeatures.map((feature) => feature.id)
   };
+  } catch (error) {
+    // Never leave the original application hidden if the navigation shell cannot boot.
+    try {
+      const recoveryBody = document.body;
+      recoveryBody?.classList.remove('igers-app-shell');
+      if (recoveryBody) delete recoveryBody.dataset.igersView;
+      document.getElementById('igersAppDashboard')?.remove();
+      document.getElementById('igersAppBackButton')?.remove();
+      document.querySelectorAll('main > section[data-igers-active-panel]').forEach((section) => {
+        section.removeAttribute('data-igers-active-panel');
+      });
+      window.__igersAppShellStartupError = String(error && error.message || error);
+    } catch (recoveryError) {
+      console.error('IGERS original-panel recovery also failed.', recoveryError);
+    }
+    console.error('IGERS app-shell startup failed; original panels have been restored.', error);
+  }
 })();
